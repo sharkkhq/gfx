@@ -11,8 +11,8 @@ SCALE_ONE   = 65536                 // 1.0 in Q16.16 Retina scale
 FIXED_ONE   = 65536                 // 1.0 in Q32.16 signed i64 fixed-point
 FIXED_HALF  = 32768                 // 0.5 in Q32.16
 
-FIXED_MAX   = 0x00007FFFFFFFFFFF    //  2^47 - 1 (GVEC v1 Spec 13 §5 signed 48-bit Q32.16 max)
-FIXED_MIN   = -0x0000800000000000   // -2^47     (GVEC v1 Spec 13 §5 signed 48-bit Q32.16 min)
+FIXED_MAX   = 0x00007FFFFFFFFFFF    //  2^47 - 1 (VEX v1 Spec 13 §5 signed 48-bit Q32.16 max)
+FIXED_MIN   = -0x0000800000000000   // -2^47     (VEX v1 Spec 13 §5 signed 48-bit Q32.16 min)
 
 DEG_90_Q16  = 5898240               //  90 * 65536
 DEG_180_Q16 = 11796480              // 180 * 65536

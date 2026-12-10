@@ -1,11 +1,11 @@
-// user/lib/gfx/font.asm — Pure Dual-Arch GFNT v2 Typography Engine (Rayquaza FontService)
-// Spec: docs/spec/16-gfnt-font-format.md (wire version 2)
+// user/lib/gfx/font.asm — Pure Dual-Arch GLYF v2 Typography Engine (Emerald FontService)
+// Spec: docs/spec/16-glyf-font-format.md (wire version 2)
 // Dependencies: std/gfx/blit.asm, std/compress/deflate.asm, user/lib/gfx/math.asm, user/lib/gfx/color.asm
 // Zero OS, zero heap, zero FP/SIMD, 0 bytes emitted on import, 100% PIC (`sysv_x64` + `aapcs64`).
 // Regions: text
 //
 // Rendering pipeline:
-//   - Unified GFNT v2 container (1..16 faces, full-file Castagnoli CRC32C verification,
+//   - Unified GLYF v2 container (1..16 faces, full-file Castagnoli CRC32C verification,
 //     strict bounds-checked sections, full Unicode U+0000..U+10FFFF cmap, dual-format kerning).
 //   - Authoritative outlines at ALL sizes when optional MTSDF is omitted (`msdf_len == 0`):
 //     exact analytic signed-area integer outline rasterizer (cover + area prefix sum,
@@ -17,7 +17,7 @@
 //   - Optional MTSDF display acceleration (`msdf_len > 0` and >= 28 ppem or FLAG_FORCE_MSDF):
 //     pure-integer bilinear Chlumsky evaluator (median(R, G, B) + true-SDF A safety gate).
 //   - True 12-bit IEC 61966-2-1 linear-light compositing via color.to_linear12 / color.from_linear12
-//     plus shared 8-bucket perceptual contrast LUT from color.contrast_lut_ptr (never embedded in .gfnt).
+//     plus shared 8-bucket perceptual contrast LUT from color.contrast_lut_ptr (never embedded in .glyf).
 //   - Optional secondary fallback pack (`set_fallback`) for transparent `.notdef` fallback.
 //   - Byte-bounded 4-way LRU glyph coverage cache with automatic arena wrap reset.
 
@@ -47,7 +47,7 @@ FACE_MONO_REGULAR   = 4             // Roboto Mono Regular (400)
 MAX_FACES           = 16
 FACE_FALLBACK_BASE  = 16            // Fallback pack face indices: 16 .. 16 + fb_num_faces - 1
 
-// GFNT v2 role / slant / width / kerning constants (Spec 16 §3)
+// GLYF v2 role / slant / width / kerning constants (Spec 16 §3)
 ROLE_SANS           = 0
 ROLE_SERIF          = 1
 ROLE_MONO           = 2
@@ -110,20 +110,20 @@ MAX_PTS             = 512
 MSDF_THRESHOLD_Q6   = 28 * 64
 MSDF_CHUNK_CAP      = 36864
 
-GFNT_MAGIC_LE       = 0x544E4647    // "GFNT"
-GFNT_VERSION        = 2
-GFNT_FILE_HDR_SIZE  = 48
-GFNT_FACE_DIR_SIZE  = 16
-GFNT_FACE_HDR_SIZE  = 96
-GFNT_GLYPH_SIZE     = 24
-GFNT_POINT_SIZE     = 6
-GFNT_MAX_BYTES      = 64 * 1024 * 1024
-GFNT_MAX_STRINGS    = 65536
-GFNT_MIN_UPEM       = 64
-GFNT_MAX_UPEM       = 16384
-GFNT_MAX_GLYPHS     = 65535
-GFNT_MAX_KERN_CLS   = 255
-GFNT_MAX_UNICODE    = 0x10FFFF
+GLYF_MAGIC_LE       = 0x46594C47    // "GLYF"
+GLYF_VERSION        = 2
+GLYF_FILE_HDR_SIZE  = 48
+GLYF_FACE_DIR_SIZE  = 16
+GLYF_FACE_HDR_SIZE  = 96
+GLYF_GLYPH_SIZE     = 24
+GLYF_POINT_SIZE     = 6
+GLYF_MAX_BYTES      = 64 * 1024 * 1024
+GLYF_MAX_STRINGS    = 65536
+GLYF_MIN_UPEM       = 64
+GLYF_MAX_UPEM       = 16384
+GLYF_MAX_GLYPHS     = 65535
+GLYF_MAX_KERN_CLS   = 255
+GLYF_MAX_UNICODE    = 0x10FFFF
 
 // ============================================================================
 // Public & Internal Structs (layout=c with compile-time proofs)
@@ -224,12 +224,12 @@ assert FaceInfo.upem        == 64
 
 // Caller-owned FontService context (392 bytes, align 8)
 struct Service, layout=c
-    pack_ptr:       u64             // +0   *const u8 primary GFNT v2 binary pack
+    pack_ptr:       u64             // +0   *const u8 primary GLYF v2 binary pack
     pack_len:       u64             // +8   primary pack byte length
     cache_ptr:      u64             // +16  *u8 caller-provided cache memory
     cache_cap:      u64             // +24  cache byte capacity (>= MIN_CACHE_BYTES)
     cc_ptr:         u64             // +32  *const u8 8x256 perceptual contrast LUT (from color.asm)
-    fb_pack_ptr:    u64             // +40  *const u8 optional fallback GFNT v2 binary pack
+    fb_pack_ptr:    u64             // +40  *const u8 optional fallback GLYF v2 binary pack
     fb_pack_len:    u64             // +48  fallback pack byte length
     face_offs:      u32[16]         // +56  validated primary face offsets within pack_ptr
     face_lens:      u32[16]         // +120 validated primary face byte lengths
@@ -1016,11 +1016,11 @@ _validate_pack:
             res = ERR_BAD_PACK
             ret
         end
-        if plen_in <u GFNT_FILE_HDR_SIZE then
+        if plen_in <u GLYF_FILE_HDR_SIZE then
             res = ERR_BAD_PACK
             ret
         end
-        movi @t0, GFNT_MAX_BYTES
+        movi @t0, GLYF_MAX_BYTES
         if plen_in >u t0 then
             res = ERR_BAD_PACK
             ret
@@ -1034,11 +1034,11 @@ _validate_pack:
             mem64[stack + frame.meta] = meta_in
             pack_r := pack_in
 
-            // Magic "GFNT" (+0)
+            // Magic "GLYF" (+0)
             a0 := pack_r
             a1 = 0
             invoke math.read_le32_u
-            movi @t0, GFNT_MAGIC_LE
+            movi @t0, GLYF_MAGIC_LE
             if res ~= t0 then
                 res = ERR_BAD_PACK
                 goto .done
@@ -1048,7 +1048,7 @@ _validate_pack:
             a0 := pack_r
             a1 = 4
             invoke math.read_le16_u
-            if res ~= GFNT_VERSION then
+            if res ~= GLYF_VERSION then
                 res = ERR_BAD_PACK
                 goto .done
             end
@@ -1099,7 +1099,7 @@ _validate_pack:
             a0 := pack_r
             a1 = 20
             invoke math.read_le32_u
-            if res ~= GFNT_FILE_HDR_SIZE then
+            if res ~= GLYF_FILE_HDR_SIZE then
                 res = ERR_BAD_PACK
                 goto .done
             end
@@ -1120,7 +1120,7 @@ _validate_pack:
             a1 = 28
             invoke math.read_le32_u
             mem64[stack + frame.str_len] = res
-            movi @t0, GFNT_MAX_STRINGS
+            movi @t0, GLYF_MAX_STRINGS
             if res >u t0 then
                 res = ERR_BAD_PACK
                 goto .done
@@ -1142,7 +1142,7 @@ _validate_pack:
             // Face directory & strings bounds
             t0 = mem64[stack + frame.nfaces]
             t0 <<= 4                // nfaces * 16
-            t0 += GFNT_FILE_HDR_SIZE
+            t0 += GLYF_FILE_HDR_SIZE
             t1 = mem64[stack + frame.plen]
             if t0 >u t1 then
                 res = ERR_BAD_PACK
@@ -1212,7 +1212,7 @@ _validate_pack:
                 // dir_off = 48 + fi_r * 16
                 tmp2_r := fi_r
                 tmp2_r <<= 4
-                tmp2_r += GFNT_FILE_HDR_SIZE
+                tmp2_r += GLYF_FILE_HDR_SIZE
 
                 a0 := pack_r
                 a1 := tmp2_r
@@ -1230,7 +1230,7 @@ _validate_pack:
                 a1 := tmp2_r
                 a1 += 4
                 invoke math.read_le32_u
-                if res <u GFNT_FACE_HDR_SIZE then
+                if res <u GLYF_FACE_HDR_SIZE then
                     res = ERR_BAD_PACK
                     goto .done
                 end
@@ -1419,11 +1419,11 @@ _validate_pack:
                 a0 := fb_r
                 a1 = 24
                 invoke math.read_le16_u
-                if res <u GFNT_MIN_UPEM then
+                if res <u GLYF_MIN_UPEM then
                     res = ERR_BAD_PACK
                     goto .done
                 end
-                movi @t0, GFNT_MAX_UPEM
+                movi @t0, GLYF_MAX_UPEM
                 if res >u t0 then
                     res = ERR_BAD_PACK
                     goto .done
@@ -1474,7 +1474,7 @@ _validate_pack:
                     res = ERR_BAD_PACK
                     goto .done
                 end
-                movi @t0, GFNT_MAX_GLYPHS
+                movi @t0, GLYF_MAX_GLYPHS
                 if res >u t0 then
                     res = ERR_BAD_PACK
                     goto .done
@@ -1490,7 +1490,7 @@ _validate_pack:
                 end
 
                 // Validate cmap section (+52 off, +56 len) — canonical section 1 (>= FaceHeader.SIZE)
-                t0 = GFNT_FACE_HDR_SIZE
+                t0 = GLYF_FACE_HDR_SIZE
                 mem64[stack + frame.sec_end] = t0
                 a0 := fb_r
                 a1 = 52
@@ -1819,7 +1819,7 @@ _validate_pack:
                             res = ERR_BAD_PACK
                             goto .done
                         end
-                        if res >u GFNT_MAX_KERN_CLS then
+                        if res >u GLYF_MAX_KERN_CLS then
                             res = ERR_BAD_PACK
                             goto .done
                         end
@@ -1833,7 +1833,7 @@ _validate_pack:
                             res = ERR_BAD_PACK
                             goto .done
                         end
-                        if res >u GFNT_MAX_KERN_CLS then
+                        if res >u GLYF_MAX_KERN_CLS then
                             res = ERR_BAD_PACK
                             goto .done
                         end
@@ -2485,7 +2485,7 @@ _decode_utf8:
     end
 
 // _cmap_lookup(arg0=fb, arg1=cp) -> ret0=pgid (clamped < glyph_count, else 0)
-// GFNT v2 Spec 16 §3.4: O(1) ascii[128] + O(log R) sorted CodepointRun[run_count]
+// GLYF v2 Spec 16 §3.4: O(1) ascii[128] + O(log R) sorted CodepointRun[run_count]
 _cmap_lookup:
     do
         let fb_in @ abi.arg0, cp_in @ abi.arg1
@@ -2591,7 +2591,7 @@ _cmap_lookup:
     end
 
 // _kern_lookup(arg0=fb, arg1=g1, arg2=g2) -> ret0=kern_fu (sign-extended i64)
-// GFNT v2 Spec 16 §3.7: KERN_NONE (0), KERN_CLASS_MATRIX (1), KERN_SORTED_PAIRS (2)
+// GLYF v2 Spec 16 §3.7: KERN_NONE (0), KERN_CLASS_MATRIX (1), KERN_SORTED_PAIRS (2)
 _kern_lookup:
     do
         let fb_in @ abi.arg0, g1_in @ abi.arg1, g2_in @ abi.arg2
@@ -6191,7 +6191,7 @@ init:
             mem64[svc + Service.cache_ptr] = cache
             mem64[svc + Service.cache_cap] = ccap
 
-            // Shared perceptual text contrast LUT from user/lib/gfx/color.asm (never embedded in .gfnt)
+            // Shared perceptual text contrast LUT from user/lib/gfx/color.asm (never embedded in .glyf)
             invoke color.contrast_lut_ptr
             mem64[svc + Service.cc_ptr] = res
 
@@ -6250,7 +6250,7 @@ init:
     end
 
 // set_fallback(arg0=service, arg1=fb_pack_ptr, arg2=fb_pack_len) -> ret0=err (0=OK)
-// Atomically validates & attaches a secondary read-only GFNT v2 fallback pack (or detaches if ptr==0 && len==0).
+// Atomically validates & attaches a secondary read-only GLYF v2 fallback pack (or detaches if ptr==0 && len==0).
 set_fallback:
     do
         let svc_in @ abi.arg0, pack_in @ abi.arg1, plen_in @ abi.arg2

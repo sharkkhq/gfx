@@ -2,7 +2,7 @@
 // Dependencies: none (100% freestanding, zero OS, zero heap, zero FP/SIMD, 0 bytes emitted on import)
 // Portable dual-arch (`sysv_x64` + `aapcs64`), 100% PIC.
 // Regions: rodata (IEC 61966-2-1 LUTs + Aqua/Silver/Black ramps), text (routines)
-// Single source of truth shared by FontService, GVEC v1, and surface.asm.
+// Single source of truth shared by FontService, VEX v1, and surface.asm.
 
 // ============================================================================
 // Theme, Accent, Shade & Neutral Palette Constants (Spec 14 §4)
@@ -98,7 +98,7 @@ contract blend_linear_over
 end
 
 // lerp_linear_rgb(c0_argb: u32, c1_argb: u32, t_u16: u32) -> out_argb: u32
-// Premultiplied linear-light color interpolation for GVEC gradients (Spec 13 §7, t_u16 in 0..65535).
+// Premultiplied linear-light color interpolation for VEX gradients (Spec 13 §7, t_u16 in 0..65535).
 // hydro: function lerp_linear_rgb(c0_argb: u32, c1_argb: u32, t_u16: u32): u32
 contract lerp_linear_rgb
     inputs    abi.arg0, abi.arg1, abi.arg2
@@ -425,7 +425,7 @@ linear12_to_srgb:
 assert $ - linear12_to_srgb == 4096
 
 // Symmetric polarity perceptual contrast compensation LUT: 8 text-luminance buckets x 256 alpha values
-// k_buckets = [215, 172, 124, 70, 10, -58, -110, -150] (Spec 16 §1: shared display LUT, never inside .gfnt)
+// k_buckets = [215, 172, 124, 70, 10, -58, -110, -150] (Spec 16 §1: shared display LUT, never inside .glyf)
 text_contrast_lut:
     // Bucket 0 (k = 215)
     byte 0, 2, 4, 5, 7, 9, 11, 13, 15, 16, 18, 20, 22, 23, 25, 27

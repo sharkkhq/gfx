@@ -1,7 +1,7 @@
 // user/lib/gfx/blur_shadow.asm — Separable O(W*H) Box Blur & Multi-Layer Elevation Drop Shadows
 // Dependencies: std/gfx/blit.asm, user/lib/gfx/math.asm, user/lib/gfx/color.asm
 // Zero OS, zero heap, zero FP/SIMD, 0 bytes emitted on import, 100% PIC (`sysv_x64` + `aapcs64`).
-// Reusable for Pelipper/Wingull frosted glass backdrop, Porygon window shadows, and GVEC v1 blur.
+// Reusable for Pelipper/Wingull frosted glass backdrop, Porygon window shadows, and VEX v1 blur.
 // Regions: text
 
 import "std/gfx/blit.asm" as blit
