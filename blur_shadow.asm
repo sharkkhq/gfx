@@ -1455,13 +1455,15 @@ draw_elevation_shadow_ex:
                             t1 = 255
                         end
 
-                        // Smooth dual-layer elementary falloff: profile = ((t^2 >> 8) + ((t^2 >> 8) * t >> 8)) >> 1
+                        // Smooth Gaussian-tail elementary falloff: profile = ((t^3) + (t^4)) >> 1
                         t0 := t1
                         t0 *= t1
-                        t0 >>= 8            // ambient quadratic layer (0..254)
+                        t0 >>= 8            // t^2 (0..254)
+                        t0 *= t1
+                        t0 >>= 8            // t^3 (ambient penumbra)
                         a0 := t0
                         a0 *= t1
-                        a0 >>= 8            // tight umbra cubic layer
+                        a0 >>= 8            // t^4 (soft outer feathering)
                         t0 += a0
                         t0 >>= 1
 
