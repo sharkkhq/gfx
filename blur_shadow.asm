@@ -548,7 +548,8 @@ blur_backdrop_linear:
         let pix_in @ abi.arg0, w_in @ abi.arg1, h_in @ abi.arg2
         let str_in @ abi.arg3, rad_in @ abi.arg4, scr_in @ abi.arg5
         let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3
-        let res @ abi.ret0
+        let s2l_r @ abi.arg4, l2s_r @ abi.arg5
+        let res @ abi.ret0, res1 @ abi.ret1
         let t0 @ abi.t0, t1 @ abi.t1
 
         if pix_in == 0 then
@@ -577,7 +578,7 @@ blur_backdrop_linear:
             rad_in = BLUR_MAX_RADIUS
         end
 
-        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pixels: u64, width: u64, height: u64, stride_b: u64, rad: u64, scratch: u64, outer: u64, last_idx: u64, cur_px: u64, out_px: u64), align 16
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pixels: u64, width: u64, height: u64, stride_b: u64, rad: u64, scratch: u64, outer: u64, last_idx: u64), align 16
             let acc_r @ abi.s0, acc_g @ abi.s1, acc_b @ abi.s2
             let recip_r @ abi.s3, half_r @ abi.s4, idx_r @ abi.s5
 
@@ -602,6 +603,11 @@ blur_backdrop_linear:
             recip_r := res
             movi @half_r, 2147483648
 
+            // Fetch 12-bit linear LUT base pointers once (kept live in s2l_r/l2s_r across both passes)
+            invoke color.linear_lut_ptrs
+            s2l_r := res
+            l2s_r := res1
+
             // ================================================================
             // Pass 1: Horizontal linear-light sliding-window blur (row by row)
             // ================================================================
@@ -625,22 +631,19 @@ blur_backdrop_linear:
 
                 a0 := a2
                 a0 &= 0xFF
-                invoke color.to_linear12
-                acc_b := res
+                acc_b = mem16[s2l_r + a0 * 2]
                 acc_b *= a3
 
                 a0 := a2
                 a0 >>= 8
                 a0 &= 0xFF
-                invoke color.to_linear12
-                acc_g := res
+                acc_g = mem16[s2l_r + a0 * 2]
                 acc_g *= a3
 
                 a0 := a2
                 a0 >>= 16
                 a0 &= 0xFF
-                invoke color.to_linear12
-                acc_r := res
+                acc_r = mem16[s2l_r + a0 * 2]
                 acc_r *= a3
 
                 // Add right side k = 1 .. rad (clamped to width - 1)
@@ -655,18 +658,18 @@ blur_backdrop_linear:
                     a2:32 = mem32[a1 + t0 * 4]
                     a0 := a2
                     a0 &= 0xFF
-                    invoke color.to_linear12
-                    acc_b += res
+                    t0 = mem16[s2l_r + a0 * 2]
+                    acc_b += t0
                     a0 := a2
                     a0 >>= 8
                     a0 &= 0xFF
-                    invoke color.to_linear12
-                    acc_g += res
+                    t0 = mem16[s2l_r + a0 * 2]
+                    acc_g += t0
                     a0 := a2
                     a0 >>= 16
                     a0 &= 0xFF
-                    invoke color.to_linear12
-                    acc_r += res
+                    t0 = mem16[s2l_r + a0 * 2]
+                    acc_r += t0
                     idx_r += 1
                 end
 
@@ -676,35 +679,39 @@ blur_backdrop_linear:
                 while idx_r <u a3 do
                     // Encode linear12 averages back to sRGB (alpha = 0xFF)
                     movi @t1, 0xFF000000
-                    mem64[stack + frame.out_px] = t1
 
                     a0 := acc_b
                     a0 *= recip_r
                     a0 += half_r
                     a0 >>= 32
-                    invoke color.from_linear12
-                    t1 = mem64[stack + frame.out_px]
-                    t1 |= res
-                    mem64[stack + frame.out_px] = t1
+                    if a0 >u 4095 then
+                        a0 = 4095
+                    end
+                    t0 = mem8[l2s_r + a0]
+                    t1 |= t0
 
                     a0 := acc_g
                     a0 *= recip_r
                     a0 += half_r
                     a0 >>= 32
-                    invoke color.from_linear12
-                    res <<= 8
-                    t1 = mem64[stack + frame.out_px]
-                    t1 |= res
-                    mem64[stack + frame.out_px] = t1
+                    if a0 >u 4095 then
+                        a0 = 4095
+                    end
+                    t0 = mem8[l2s_r + a0]
+                    t0 <<= 8
+                    t1 |= t0
 
                     a0 := acc_r
                     a0 *= recip_r
                     a0 += half_r
                     a0 >>= 32
-                    invoke color.from_linear12
-                    res <<= 16
-                    t1 = mem64[stack + frame.out_px]
-                    t1 |= res
+                    if a0 >u 4095 then
+                        a0 = 4095
+                    end
+                    t0 = mem8[l2s_r + a0]
+                    t0 <<= 16
+                    t1 |= t0
+
                     a2 = mem64[stack + frame.scratch]
                     mem32[a2 + idx_r * 4] = t1:32
 
@@ -719,18 +726,18 @@ blur_backdrop_linear:
                     a2:32 = mem32[a1 + t1 * 4]
                     a0 := a2
                     a0 &= 0xFF
-                    invoke color.to_linear12
-                    acc_b -= res
+                    t0 = mem16[s2l_r + a0 * 2]
+                    acc_b -= t0
                     a0 := a2
                     a0 >>= 8
                     a0 &= 0xFF
-                    invoke color.to_linear12
-                    acc_g -= res
+                    t0 = mem16[s2l_r + a0 * 2]
+                    acc_g -= t0
                     a0 := a2
                     a0 >>= 16
                     a0 &= 0xFF
-                    invoke color.to_linear12
-                    acc_r -= res
+                    t0 = mem16[s2l_r + a0 * 2]
+                    acc_r -= t0
 
                     // Add right sample min(last_idx, x + rad + 1)
                     t0 = mem64[stack + frame.rad]
@@ -744,18 +751,18 @@ blur_backdrop_linear:
                     a2:32 = mem32[a1 + t1 * 4]
                     a0 := a2
                     a0 &= 0xFF
-                    invoke color.to_linear12
-                    acc_b += res
+                    t0 = mem16[s2l_r + a0 * 2]
+                    acc_b += t0
                     a0 := a2
                     a0 >>= 8
                     a0 &= 0xFF
-                    invoke color.to_linear12
-                    acc_g += res
+                    t0 = mem16[s2l_r + a0 * 2]
+                    acc_g += t0
                     a0 := a2
                     a0 >>= 16
                     a0 &= 0xFF
-                    invoke color.to_linear12
-                    acc_r += res
+                    t0 = mem16[s2l_r + a0 * 2]
+                    acc_r += t0
 
                     idx_r += 1
                 end
@@ -798,22 +805,19 @@ blur_backdrop_linear:
 
                 a0 := a2
                 a0 &= 0xFF
-                invoke color.to_linear12
-                acc_b := res
+                acc_b = mem16[s2l_r + a0 * 2]
                 acc_b *= a3
 
                 a0 := a2
                 a0 >>= 8
                 a0 &= 0xFF
-                invoke color.to_linear12
-                acc_g := res
+                acc_g = mem16[s2l_r + a0 * 2]
                 acc_g *= a3
 
                 a0 := a2
                 a0 >>= 16
                 a0 &= 0xFF
-                invoke color.to_linear12
-                acc_r := res
+                acc_r = mem16[s2l_r + a0 * 2]
                 acc_r *= a3
 
                 // Add bottom side k = 1 .. rad (clamped to height - 1)
@@ -830,18 +834,18 @@ blur_backdrop_linear:
                     a2:32 = mem32[a1 + t0]
                     a0 := a2
                     a0 &= 0xFF
-                    invoke color.to_linear12
-                    acc_b += res
+                    t0 = mem16[s2l_r + a0 * 2]
+                    acc_b += t0
                     a0 := a2
                     a0 >>= 8
                     a0 &= 0xFF
-                    invoke color.to_linear12
-                    acc_g += res
+                    t0 = mem16[s2l_r + a0 * 2]
+                    acc_g += t0
                     a0 := a2
                     a0 >>= 16
                     a0 &= 0xFF
-                    invoke color.to_linear12
-                    acc_r += res
+                    t0 = mem16[s2l_r + a0 * 2]
+                    acc_r += t0
                     idx_r += 1
                 end
 
@@ -850,35 +854,39 @@ blur_backdrop_linear:
                 a3 = mem64[stack + frame.height]
                 while idx_r <u a3 do
                     movi @t1, 0xFF000000
-                    mem64[stack + frame.out_px] = t1
 
                     a0 := acc_b
                     a0 *= recip_r
                     a0 += half_r
                     a0 >>= 32
-                    invoke color.from_linear12
-                    t1 = mem64[stack + frame.out_px]
-                    t1 |= res
-                    mem64[stack + frame.out_px] = t1
+                    if a0 >u 4095 then
+                        a0 = 4095
+                    end
+                    t0 = mem8[l2s_r + a0]
+                    t1 |= t0
 
                     a0 := acc_g
                     a0 *= recip_r
                     a0 += half_r
                     a0 >>= 32
-                    invoke color.from_linear12
-                    res <<= 8
-                    t1 = mem64[stack + frame.out_px]
-                    t1 |= res
-                    mem64[stack + frame.out_px] = t1
+                    if a0 >u 4095 then
+                        a0 = 4095
+                    end
+                    t0 = mem8[l2s_r + a0]
+                    t0 <<= 8
+                    t1 |= t0
 
                     a0 := acc_r
                     a0 *= recip_r
                     a0 += half_r
                     a0 >>= 32
-                    invoke color.from_linear12
-                    res <<= 16
-                    t1 = mem64[stack + frame.out_px]
-                    t1 |= res
+                    if a0 >u 4095 then
+                        a0 = 4095
+                    end
+                    t0 = mem8[l2s_r + a0]
+                    t0 <<= 16
+                    t1 |= t0
+
                     a2 = mem64[stack + frame.scratch]
                     mem32[a2 + idx_r * 4] = t1:32
 
@@ -895,18 +903,18 @@ blur_backdrop_linear:
                     a2:32 = mem32[a1 + t1]
                     a0 := a2
                     a0 &= 0xFF
-                    invoke color.to_linear12
-                    acc_b -= res
+                    t0 = mem16[s2l_r + a0 * 2]
+                    acc_b -= t0
                     a0 := a2
                     a0 >>= 8
                     a0 &= 0xFF
-                    invoke color.to_linear12
-                    acc_g -= res
+                    t0 = mem16[s2l_r + a0 * 2]
+                    acc_g -= t0
                     a0 := a2
                     a0 >>= 16
                     a0 &= 0xFF
-                    invoke color.to_linear12
-                    acc_r -= res
+                    t0 = mem16[s2l_r + a0 * 2]
+                    acc_r -= t0
 
                     // Add bottom sample min(last_idx, y + rad + 1)
                     t0 = mem64[stack + frame.rad]
@@ -922,18 +930,18 @@ blur_backdrop_linear:
                     a2:32 = mem32[a1 + t1]
                     a0 := a2
                     a0 &= 0xFF
-                    invoke color.to_linear12
-                    acc_b += res
+                    t0 = mem16[s2l_r + a0 * 2]
+                    acc_b += t0
                     a0 := a2
                     a0 >>= 8
                     a0 &= 0xFF
-                    invoke color.to_linear12
-                    acc_g += res
+                    t0 = mem16[s2l_r + a0 * 2]
+                    acc_g += t0
                     a0 := a2
                     a0 >>= 16
                     a0 &= 0xFF
-                    invoke color.to_linear12
-                    acc_r += res
+                    t0 = mem16[s2l_r + a0 * 2]
+                    acc_r += t0
 
                     idx_r += 1
                 end

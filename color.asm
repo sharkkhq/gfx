@@ -118,6 +118,58 @@ contract contrast_lut_ptr
     stack_net 0
 end
 
+// linear_lut_ptrs() -> (srgb_to_linear12: *const u16, linear12_to_srgb: *const u8)
+// hydro: function linear_lut_ptrs(): (*const u16, *const u8)
+contract linear_lut_ptrs
+    inputs    none
+    outputs   abi.ret0, abi.ret1
+    clobbers  none
+    stack_max 0
+    stack_net 0
+end
+
+// contrast_ink(bg_argb: u32) -> ink_argb: u32 (0xFF1A1A1A on light backgrounds else 0xFFFFFFFF)
+// hydro: function contrast_ink(bg_argb: u32): u32
+contract contrast_ink
+    inputs    abi.arg0
+    outputs   abi.ret0
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.t0, abi.t1, flags
+    stack_max 0
+    stack_net 0
+end
+
+// fill_highlight(theme: u32) -> argb: u32 (subtle top-edge fill highlight for Light/Dark)
+// hydro: function fill_highlight(theme: u32): u32
+contract fill_highlight
+    inputs    abi.arg0
+    outputs   abi.ret0
+    clobbers  abi.arg0, flags
+    stack_max 0
+    stack_net 0
+end
+
+// suggested_hover_bottom(c500: u32, c700: u32) -> out_argb: u32
+// 65% linear mix between c500 and c700 (t=42598) for subtle suggested-action gloss lift.
+// hydro: function suggested_hover_bottom(c500: u32, c700: u32): u32
+contract suggested_hover_bottom
+    inputs    abi.arg0, abi.arg1
+    outputs   abi.ret0
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 128
+    stack_net 0
+end
+
+// dim_for_backdrop(argb: u32, theme: u32) -> out_argb: u32
+// Blends argb 75% toward theme-appropriate neutral gray in linear light while preserving original alpha.
+// hydro: function dim_for_backdrop(argb: u32, theme: u32): u32
+contract dim_for_backdrop
+    inputs    abi.arg0, abi.arg1
+    outputs   abi.ret0
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 160
+    stack_net 0
+end
+
 // ============================================================================
 // Read-Only Palette & IEC 61966-2-1 Lookup Tables (region rodata)
 // ============================================================================
@@ -782,6 +834,95 @@ blend_linear_over:
             ret
         end
 
+        // Opaque destination fast path (da == 255): zero division, zero stack locals, unrolled R/G/B in registers
+        if t1 == 255 then
+            frame save abi.s0, align 16
+                let dst_r @ abi.arg0, src_r @ abi.arg1, sa_r @ abi.arg2
+                let inv_r @ abi.arg3, s2l_r @ abi.arg4, l2s_r @ abi.arg5
+                let acc_r @ abi.s0
+
+                sa_r := t0
+                inv_r = 255
+                inv_r -= sa_r
+                addr @s2l_r, srgb_to_linear12
+                addr @l2s_r, linear12_to_srgb
+                movi @acc_r, 0xFF000000
+
+                // Blue channel (bits 0..7)
+                t0 := src_r
+                t0 &= 0xFF
+                t1 := dst_r
+                t1 &= 0xFF
+                t0 = mem16[s2l_r + t0 * 2]
+                t1 = mem16[s2l_r + t1 * 2]
+                t0 *= sa_r
+                t1 *= inv_r
+                t0 += t1
+                t0 += 128
+                t1 := t0
+                t1 >>= 8
+                t0 += t1
+                t0 >>= 8
+                if t0 >u 4095 then
+                    t0 = 4095
+                end
+                t1 = mem8[l2s_r + t0]
+                acc_r |= t1
+
+                // Green channel (bits 8..15)
+                t0 := src_r
+                t0 >>= 8
+                t0 &= 0xFF
+                t1 := dst_r
+                t1 >>= 8
+                t1 &= 0xFF
+                t0 = mem16[s2l_r + t0 * 2]
+                t1 = mem16[s2l_r + t1 * 2]
+                t0 *= sa_r
+                t1 *= inv_r
+                t0 += t1
+                t0 += 128
+                t1 := t0
+                t1 >>= 8
+                t0 += t1
+                t0 >>= 8
+                if t0 >u 4095 then
+                    t0 = 4095
+                end
+                t1 = mem8[l2s_r + t0]
+                t1 <<= 8
+                acc_r |= t1
+
+                // Red channel (bits 16..23)
+                t0 := src_r
+                t0 >>= 16
+                t0 &= 0xFF
+                t1 := dst_r
+                t1 >>= 16
+                t1 &= 0xFF
+                t0 = mem16[s2l_r + t0 * 2]
+                t1 = mem16[s2l_r + t1 * 2]
+                t0 *= sa_r
+                t1 *= inv_r
+                t0 += t1
+                t0 += 128
+                t1 := t0
+                t1 >>= 8
+                t0 += t1
+                t0 >>= 8
+                if t0 >u 4095 then
+                    t0 = 4095
+                end
+                t1 = mem8[l2s_r + t0]
+                t1 <<= 16
+                acc_r |= t1
+
+                res:32 := acc_r:32
+            end
+            ret
+        end
+
+        // General translucent destination (0 < da < 255): Porter-Duff linear-light source-over
         frame save abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(s2l: u64, l2s: u64, dst_v: u64, src_v: u64, w_s: u64, w_d: u64, w_out: u64, half_w: u64), align 16
             let sa @ abi.s0, da @ abi.s1, inv_sa @ abi.s2, acc @ abi.s3, ch_shift @ abi.s4, s2l_p @ abi.s5
             let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3
@@ -798,131 +939,84 @@ blend_linear_over:
             inv_sa = 255
             inv_sa -= sa
 
-            if da == 255 then
-                // Opaque destination fast path (zero division!)
-                movi @acc, 0xFF000000
-                ch_shift = 16
-                // Loop over R (16), G (8), B (0)
-                while ch_shift <=u 16 do
-                    a0 = mem64[stack + frame.src_v]
-                    a1 = mem64[stack + frame.dst_v]
-                    if ch_shift == 16 then
-                        a0 >>= 16
-                        a1 >>= 16
-                    elseif ch_shift == 8 then
-                        a0 >>= 8
-                        a1 >>= 8
-                    end
-                    a0 &= 0xFF
-                    a1 &= 0xFF
-                    t0 = mem16[s2l_p + a0 * 2]
-                    t1 = mem16[s2l_p + a1 * 2]
-                    t0 *= sa
-                    t1 *= inv_sa
-                    t0 += t1
-                    t0 += 128
-                    t1 := t0
-                    t1 >>= 8
-                    t0 += t1
-                    t0 >>= 8
-                    if t0 >u 4095 then
-                        t0 = 4095
-                    end
-                    a2 = mem64[stack + frame.l2s]
-                    t1 = mem8[a2 + t0]
-                    if ch_shift == 16 then
-                        t1 <<= 16
-                    elseif ch_shift == 8 then
-                        t1 <<= 8
-                    end
-                    acc |= t1
-                    if ch_shift == 0 then
-                        ch_shift = 32
-                    else
-                        ch_shift -= 8
-                    end
+            // w_s = sa * 255, w_d = da * (255 - sa), w_out = w_s + w_d
+            a0 = 255
+            a1 := sa
+            a1 *= a0
+            mem64[stack + frame.w_s] = a1
+
+            a2 := da
+            a2 *= inv_sa
+            mem64[stack + frame.w_d] = a2
+
+            a3 := a1
+            a3 += a2
+            mem64[stack + frame.w_out] = a3
+            t0 := a3
+            t0 >>= 1
+            mem64[stack + frame.half_w] = t0
+
+            // out_a = exact round(w_out / 255)
+            t0 := a3
+            t0 += 128
+            t1 := t0
+            t1 >>= 8
+            t0 += t1
+            t0 >>= 8
+            if t0 >u 255 then
+                t0 = 255
+            end
+            acc := t0
+            acc <<= 24
+
+            ch_shift = 16
+            while ch_shift <=u 16 do
+                a0 = mem64[stack + frame.src_v]
+                a1 = mem64[stack + frame.dst_v]
+                if ch_shift == 16 then
+                    a0 >>= 16
+                    a1 >>= 16
+                elseif ch_shift == 8 then
+                    a0 >>= 8
+                    a1 >>= 8
                 end
-            else
-                // General translucent destination: Porter-Duff linear-light source-over
-                // w_s = sa * 255, w_d = da * (255 - sa), w_out = w_s + w_d
-                a0 = 255
-                a1 := sa
-                a1 *= a0
-                mem64[stack + frame.w_s] = a1
-
-                a2 := da
-                a2 *= inv_sa
-                mem64[stack + frame.w_d] = a2
-
-                a3 := a1
-                a3 += a2
-                mem64[stack + frame.w_out] = a3
-                t0 := a3
-                t0 >>= 1
-                mem64[stack + frame.half_w] = t0
-
-                // out_a = exact round(w_out / 255)
-                t0 := a3
-                t0 += 128
-                t1 := t0
-                t1 >>= 8
+                a0 &= 0xFF
+                a1 &= 0xFF
+                t0 = mem16[s2l_p + a0 * 2]
+                t1 = mem16[s2l_p + a1 * 2]
+                a0 = mem64[stack + frame.w_s]
+                t0 *= a0
+                a1 = mem64[stack + frame.w_d]
+                t1 *= a1
                 t0 += t1
-                t0 >>= 8
-                if t0 >u 255 then
-                    t0 = 255
+                t1 = mem64[stack + frame.half_w]
+                t0 += t1
+
+                // Divide t0 by w_out (guaranteed > 0)
+                a1 = mem64[stack + frame.w_out]
+                if_arch aarch64
+                    udiv @t0, @t0, @a1
+                elseif_arch x86_64
+                    mov rax, @t0
+                    xor edx, edx
+                    div @a1
+                    mov @t0, rax
                 end
-                acc := t0
-                acc <<= 24
-
-                ch_shift = 16
-                while ch_shift <=u 16 do
-                    a0 = mem64[stack + frame.src_v]
-                    a1 = mem64[stack + frame.dst_v]
-                    if ch_shift == 16 then
-                        a0 >>= 16
-                        a1 >>= 16
-                    elseif ch_shift == 8 then
-                        a0 >>= 8
-                        a1 >>= 8
-                    end
-                    a0 &= 0xFF
-                    a1 &= 0xFF
-                    t0 = mem16[s2l_p + a0 * 2]
-                    t1 = mem16[s2l_p + a1 * 2]
-                    a0 = mem64[stack + frame.w_s]
-                    t0 *= a0
-                    a1 = mem64[stack + frame.w_d]
-                    t1 *= a1
-                    t0 += t1
-                    t1 = mem64[stack + frame.half_w]
-                    t0 += t1
-
-                    // Divide t0 by w_out (guaranteed > 0)
-                    a1 = mem64[stack + frame.w_out]
-                    if_arch aarch64
-                        udiv @t0, @t0, @a1
-                    elseif_arch x86_64
-                        mov rax, @t0
-                        xor edx, edx
-                        div @a1
-                        mov @t0, rax
-                    end
-                    if t0 >u 4095 then
-                        t0 = 4095
-                    end
-                    a2 = mem64[stack + frame.l2s]
-                    t1 = mem8[a2 + t0]
-                    if ch_shift == 16 then
-                        t1 <<= 16
-                    elseif ch_shift == 8 then
-                        t1 <<= 8
-                    end
-                    acc |= t1
-                    if ch_shift == 0 then
-                        ch_shift = 32
-                    else
-                        ch_shift -= 8
-                    end
+                if t0 >u 4095 then
+                    t0 = 4095
+                end
+                a2 = mem64[stack + frame.l2s]
+                t1 = mem8[a2 + t0]
+                if ch_shift == 16 then
+                    t1 <<= 16
+                elseif ch_shift == 8 then
+                    t1 <<= 8
+                end
+                acc |= t1
+                if ch_shift == 0 then
+                    ch_shift = 32
+                else
+                    ch_shift -= 8
                 end
             end
 
@@ -1067,6 +1161,114 @@ contrast_lut_ptr:
     do
         let res @ abi.ret0
         addr @res, text_contrast_lut
+        ret
+    end
+
+// linear_lut_ptrs() -> (srgb_to_linear12: *const u16, linear12_to_srgb: *const u8)
+linear_lut_ptrs:
+    do
+        let s2l @ abi.ret0, l2s @ abi.ret1
+        addr @s2l, srgb_to_linear12
+        addr @l2s, linear12_to_srgb
+        ret
+    end
+
+// contrast_ink(bg_argb: u32) -> ink_argb: u32
+// 12-bit linear luminance Y_10000 = 2126*rl + 7152*gl + 722*bl.
+// Returns 0xFF1A1A1A if Y_10000 >= 12285000 (Yellow/Green/Orange), else 0xFFFFFFFF.
+contrast_ink:
+    do
+        let bg @ abi.arg0, tbl @ abi.arg1, acc @ abi.arg2
+        let res @ abi.ret0
+        let t0 @ abi.t0, t1 @ abi.t1
+
+        addr @tbl, srgb_to_linear12
+
+        // Red: 2126 * rl
+        t0 := bg
+        t0 >>= 16
+        t0 &= 0xFF
+        acc = mem16[tbl + t0 * 2]
+        movi @t1, 2126
+        acc *= t1
+
+        // Green: 7152 * gl
+        t0 := bg
+        t0 >>= 8
+        t0 &= 0xFF
+        t0 = mem16[tbl + t0 * 2]
+        movi @t1, 7152
+        t0 *= t1
+        acc += t0
+
+        // Blue: 722 * bl
+        t0 := bg
+        t0 &= 0xFF
+        t0 = mem16[tbl + t0 * 2]
+        movi @t1, 722
+        t0 *= t1
+        acc += t0
+
+        movi @t0, 12285000
+        if acc >=u t0 then
+            movi @res, BLACK_700
+        else
+            movi @res, 0xFFFFFFFF
+        end
+        ret
+    end
+
+// fill_highlight(theme: u32) -> argb: u32
+fill_highlight:
+    do
+        let theme @ abi.arg0
+        let res @ abi.ret0
+
+        theme:32 := theme:32
+        if theme == THEME_DARK then
+            movi @res, 0x10B0B0B0
+        else
+            movi @res, 0x18FFFFFF
+        end
+        ret
+    end
+
+// suggested_hover_bottom(c500: u32, c700: u32) -> out_argb: u32
+suggested_hover_bottom:
+    do
+        let t_arg @ abi.arg2
+        movi @t_arg, 42598
+        tail_invoke lerp_linear_rgb
+    end
+
+// dim_for_backdrop(argb: u32, theme: u32) -> out_argb: u32
+dim_for_backdrop:
+    do
+        let argb_in @ abi.arg0, theme_in @ abi.arg1, t_arg @ abi.arg2
+        let res @ abi.ret0
+        let t0 @ abi.t0
+
+        frame save abi.lr, abi.s0, align 16
+            let orig_a @ abi.s0
+
+            movi @t0, 0xFF000000
+            orig_a := argb_in
+            orig_a &= t0
+
+            theme_in:32 := theme_in:32
+            if theme_in == THEME_DARK then
+                movi @theme_in, 0xFF5A5A5A
+            else
+                movi @theme_in, 0xFF9A9A9A
+            end
+            movi @t_arg, 49152
+            invoke lerp_linear_rgb
+
+            movi @t0, 0x00FFFFFF
+            res &= t0
+            res |= orig_a
+            res:32 := res:32
+        end
         ret
     end
 
