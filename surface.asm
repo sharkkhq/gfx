@@ -21,6 +21,10 @@ BORDER_SIDE_BOTTOM = 4
 BORDER_SIDE_LEFT   = 8
 BORDER_SIDE_ALL    = 15
 
+// Optional inner-bevel flags OR'd into CornerBoxSpec.border_sides_mask (upper bits, ABI-compatible)
+BOX_FLAG_OUTSET_BEVEL = 16  // Pantheon 4-sided specular highlight (top=100%, bottom=67%, sides=25%)
+BOX_FLAG_INSET_RIM    = 32  // Pantheon recessed inner perimeter shadow (top=100%, sides/bottom=50%)
+
 // Rounded / bordered box specification (40 bytes, align 4)
 struct RoundedBoxSpec, layout=c
     x:               i32    // +0   box left coordinate
@@ -131,7 +135,7 @@ contract draw_bordered_box_ex
     inputs    abi.arg0, abi.arg1
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
-    stack_max 336
+    stack_max 384
     stack_net 0
 end
 
@@ -140,7 +144,7 @@ contract _draw_box_impl
     inputs    abi.arg0, abi.arg1, abi.arg2
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
-    stack_max 416
+    stack_max 464
     stack_net 0
 end
 
@@ -150,7 +154,7 @@ contract draw_rounded_box
     inputs    abi.arg0, abi.arg1
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
-    stack_max 416
+    stack_max 464
     stack_net 0
 end
 
@@ -160,7 +164,7 @@ contract draw_bordered_box
     inputs    abi.arg0, abi.arg1
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
-    stack_max 416
+    stack_max 464
     stack_net 0
 end
 
@@ -295,7 +299,7 @@ draw_bordered_box_ex:
             ret
         end
 
-        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pixels: u64, dst_ptr: u64, bx: i64, by: i64, stride: u32, x0: u32, x1: u32, y1: u32, py: u32, ry: u32, rx: u32, r_tl: u32, r_tr: u32, r_br: u32, r_bl: u32, fill_top: u32, fill_bot: u32, border_c: u32, mask: u32, hi_c: u32, hi_row: u32, row_fill: u32, row_hi_pre: u32, row_is_opaque: u32, out_h: u32, in_h: u32, c_sides: u32, has_border: u32), align 16
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pixels: u64, dst_ptr: u64, bx: i64, by: i64, stride: u32, x0: u32, x1: u32, y1: u32, py: u32, ry: u32, rx: u32, r_tl: u32, r_tr: u32, r_br: u32, r_bl: u32, fill_top: u32, fill_bot: u32, border_c: u32, mask: u32, hi_c: u32, hi_row: u32, row_fill: u32, row_hi_pre: u32, row_is_opaque: u32, out_h: u32, in_h: u32, c_sides: u32, has_border: u32, box_flags: u32, hi_bot_row: u32, hi_left_col: u32, hi_right_col: u32, hi_bot_c: u32, hi_side_c: u32), align 16
             let px @ abi.s0, x1_r @ abi.s1, bw_r @ abi.s2, bh_r @ abi.s3, cur_px @ abi.s4, b_w @ abi.s5
 
             t0 = mem64[surf_in + blit.BlitSurface.pixels]
@@ -388,8 +392,14 @@ draw_bordered_box_ex:
                 end
             end
             mem32[stack + frame.has_border] = t1:32
+            if t1 == 0 then
+                b_w = 0
+            end
 
             t0:32 = mem32[spec_in + CornerBoxSpec.border_sides_mask]
+            t1 := t0
+            t1 &= (BOX_FLAG_OUTSET_BEVEL | BOX_FLAG_INSET_RIM)
+            mem32[stack + frame.box_flags] = t1:32
             t0 &= BORDER_SIDE_ALL
             if t0 == 0 then
                 t0 = BORDER_SIDE_ALL
@@ -398,19 +408,6 @@ draw_bordered_box_ex:
 
             t1:32 = mem32[spec_in + CornerBoxSpec.inner_highlight_argb]
             mem32[stack + frame.hi_c] = t1:32
-
-            // Inner top highlight row: immediately inside top border (b_w) if top border active, else 0
-            t0 &= BORDER_SIDE_TOP
-            if b_w ~= 0 then
-                if t0 ~= 0 then
-                    t1 := b_w
-                else
-                    t1 = 0
-                end
-            else
-                t1 = 0
-            end
-            mem32[stack + frame.hi_row] = t1:32
 
             // Intersect [bx, bx+bw) x [by, by+bh) with surf clip bounds clamped to [0..width/height]
             t0:32 = mem32[surf_in + blit.BlitSurface.clip_x0]
@@ -474,6 +471,118 @@ draw_bordered_box_ex:
             t1:32 = mem32[stack + frame.py]
             if t1 >=s t0 then
                 goto .ret
+            end
+
+            // Inner top highlight row: immediately inside top border (b_w) if top border active, else 0
+            t0:32 = mem32[stack + frame.mask]
+            t1:32 = mem32[stack + frame.hi_c]
+            a0 := t0
+            a0 &= BORDER_SIDE_TOP
+            if b_w ~= 0 then
+                if a0 ~= 0 then
+                    a1 := b_w
+                else
+                    a1 = 0
+                end
+            else
+                a1 = 0
+            end
+            mem32[stack + frame.hi_row] = a1:32
+
+            // Optional 4-sided inner bevel / recessed rim geometry & scaled side/bottom colors
+            a2 = 0
+            mem32[stack + frame.hi_bot_c] = a2:32
+            mem32[stack + frame.hi_side_c] = a2:32
+            a2:32 = mem32[stack + frame.box_flags]
+            if a2 ~= 0 then
+                if t1 ~= 0 then
+                    // Bottom inner row = bh - 1 - (bottom_border ? b_w : 0)
+                    a0 := bh_r
+                    a0 -= 1
+                    a1 := t0
+                    a1 &= BORDER_SIDE_BOTTOM
+                    if b_w ~= 0 then
+                        if a1 ~= 0 then
+                            if a0 >=u b_w then
+                                a0 -= b_w
+                            else
+                                a0 = 0
+                            end
+                        end
+                    end
+                    mem32[stack + frame.hi_bot_row] = a0:32
+
+                    // Left inner col = (left_border ? b_w : 0)
+                    a1 := t0
+                    a1 &= BORDER_SIDE_LEFT
+                    if b_w ~= 0 then
+                        if a1 ~= 0 then
+                            a0 := b_w
+                        else
+                            a0 = 0
+                        end
+                    else
+                        a0 = 0
+                    end
+                    mem32[stack + frame.hi_left_col] = a0:32
+
+                    // Right inner col = bw - 1 - (right_border ? b_w : 0)
+                    a0 := bw_r
+                    a0 -= 1
+                    a1 := t0
+                    a1 &= BORDER_SIDE_RIGHT
+                    if b_w ~= 0 then
+                        if a1 ~= 0 then
+                            if a0 >=u b_w then
+                                a0 -= b_w
+                            else
+                                a0 = 0
+                            end
+                        end
+                    end
+                    mem32[stack + frame.hi_right_col] = a0:32
+
+                    // Scale hi_c alpha into hi_bot_c and hi_side_c preserving RGB
+                    a0 := t1
+                    a0 >>= 24
+                    a0 &= 0xFF
+                    a1 := t1
+                    movi @a3, 0x00FFFFFF
+                    a1 &= a3
+
+                    a3 := a2
+                    a3 &= BOX_FLAG_OUTSET_BEVEL
+                    if a3 ~= 0 then
+                        // Pantheon outset-highlight("full"): bottom = 67% (~170/256), sides = 25% (>>2)
+                        cur_px := a0
+                        a3 = 170
+                        cur_px *= a3
+                        cur_px >>= 8
+                        if cur_px ~= 0 then
+                            cur_px <<= 24
+                            cur_px |= a1
+                        end
+                        mem32[stack + frame.hi_bot_c] = cur_px:32
+
+                        cur_px := a0
+                        cur_px >>= 2
+                        if cur_px ~= 0 then
+                            cur_px <<= 24
+                            cur_px |= a1
+                        end
+                        mem32[stack + frame.hi_side_c] = cur_px:32
+                    else
+                        // Pantheon inset-shadow(): bottom & sides = 50% (>>1) of top recess alpha
+                        cur_px := a0
+                        cur_px >>= 1
+                        if cur_px ~= 0 then
+                            cur_px <<= 24
+                            cur_px |= a1
+                        end
+                        mem32[stack + frame.hi_bot_c] = cur_px:32
+                        mem32[stack + frame.hi_side_c] = cur_px:32
+                    end
+                end
             end
 
             // Proportionally clamp adjacent corner radii so all 4 corner zones are strictly disjoint:
@@ -894,6 +1003,27 @@ draw_bordered_box_ex:
                             if a0 == 0 then
                                 a0:32 = mem32[stack + frame.row_is_opaque]
                                 if a0 ~= 0 then
+                                    // If 4-sided bevel/rim is active on bottom/side perimeter pixel, fall through to general path
+                                    a1:32 = mem32[stack + frame.box_flags]
+                                    if a1 ~= 0 then
+                                        a2:32 = mem32[stack + frame.hi_c]
+                                        if a2 ~= 0 then
+                                            a1:32 = mem32[stack + frame.ry]
+                                            a2:32 = mem32[stack + frame.hi_bot_row]
+                                            if a1 == a2 then
+                                                goto .general_px
+                                            end
+                                            a1:32 = mem32[stack + frame.rx]
+                                            a2:32 = mem32[stack + frame.hi_left_col]
+                                            if a1 == a2 then
+                                                goto .general_px
+                                            end
+                                            a2:32 = mem32[stack + frame.hi_right_col]
+                                            if a1 == a2 then
+                                                goto .general_px
+                                            end
+                                        end
+                                    end
                                     a1:32 = mem32[stack + frame.ry]
                                     a2:32 = mem32[stack + frame.hi_row]
                                     if a1 == a2 then
@@ -917,13 +1047,74 @@ draw_bordered_box_ex:
                             end
                         end
 
-                        // General compositing path:
+                    .general_px:
+                        // General compositing path (12-bit linear-light + Pantheon background-clip: padding-box):
                         // 1. Load destination pixel
                         t1 = mem64[stack + frame.dst_ptr]
                         cur_px:32 = mem32[t1]
 
-                        // 2. Fill with outer_cov = (out_h * 255 + 8) >> 4
+                        // 2. Padding-box fill & border compositing:
+                        //    Border pixels composite directly against dst (never over the widget's bright fill).
+                        a3:32 = mem32[stack + frame.has_border]
                         t0:32 = mem32[stack + frame.out_h]
+                        t1:32 = mem32[stack + frame.in_h]
+                        if a3 ~= 0 then
+                            if t0 >u t1 then
+                                if t1 == 0 then
+                                    // Pure border / outer AA edge: blend border_c directly over dst with cov(out_h)
+                                    a2 := t0
+                                    a2 <<= 8
+                                    a2 -= t0
+                                    a2 += 8
+                                    a2 >>= 4
+                                    a0 := cur_px
+                                    a1:32 = mem32[stack + frame.border_c]
+                                    invoke color.blend_linear_over
+                                    cur_px := res
+                                elseif t0 == 16 then
+                                    // Inner-corner AA straddle (out_h == 16, 0 < in_h < 16): exact disjoint mix of
+                                    // (border over dst) and row_fill weighted by in_h/16
+                                    a0 := cur_px
+                                    a1:32 = mem32[stack + frame.border_c]
+                                    a2 = 255
+                                    invoke color.blend_linear_over
+                                    a0 := res
+                                    t1:32 = mem32[stack + frame.in_h]
+                                    a2 := t1
+                                    a2 <<= 8
+                                    a2 -= t1
+                                    a2 += 8
+                                    a2 >>= 4
+                                    a1:32 = mem32[stack + frame.row_fill]
+                                    invoke color.blend_linear_over
+                                    cur_px := res
+                                else
+                                    // Tiny-radius straddle (0 < in_h < out_h < 16): border band then interior fill
+                                    t0 -= t1
+                                    a2 := t0
+                                    a2 <<= 8
+                                    a2 -= t0
+                                    a2 += 8
+                                    a2 >>= 4
+                                    a0 := cur_px
+                                    a1:32 = mem32[stack + frame.border_c]
+                                    invoke color.blend_linear_over
+                                    a0 := res
+                                    t1:32 = mem32[stack + frame.in_h]
+                                    a2 := t1
+                                    a2 <<= 8
+                                    a2 -= t1
+                                    a2 += 8
+                                    a2 >>= 4
+                                    a1:32 = mem32[stack + frame.row_fill]
+                                    invoke color.blend_linear_over
+                                    cur_px := res
+                                end
+                                goto .do_highlight
+                            end
+                        end
+
+                        // Pure interior or borderless AA pixel: blend row_fill over dst with cov(out_h)
                         a2 := t0
                         a2 <<= 8
                         a2 -= t0
@@ -934,42 +1125,58 @@ draw_bordered_box_ex:
                         invoke color.blend_linear_over
                         cur_px := res
 
-                        // 3. Optional 1px inner top highlight on ry == hi_row with inner_cov
-                        t0:32 = mem32[stack + frame.ry]
-                        t1:32 = mem32[stack + frame.hi_row]
-                        if t0 == t1 then
-                            a1:32 = mem32[stack + frame.hi_c]
-                            if a1 ~= 0 then
-                                t0:32 = mem32[stack + frame.in_h]
-                                if t0 ~= 0 then
-                                    a2 := t0
-                                    a2 <<= 8
-                                    a2 -= t0
-                                    a2 += 8
-                                    a2 >>= 4
-                                    a0 := cur_px
-                                    invoke color.blend_linear_over
-                                    cur_px := res
-                                end
-                            end
-                        end
-
-                        // 4. Optional outer border with border_hits = out_h - in_h
-                        t0:32 = mem32[stack + frame.has_border]
-                        if t0 ~= 0 then
-                            a1:32 = mem32[stack + frame.border_c]
-                            t0:32 = mem32[stack + frame.out_h]
-                            t1:32 = mem32[stack + frame.in_h]
-                            if t0 >u t1 then
-                                t0 -= t1
+                    .do_highlight:
+                        // 3. Optional inner highlight / 4-sided specular bevel / recessed inset rim (interior only)
+                        a1:32 = mem32[stack + frame.hi_c]
+                        if a1 ~= 0 then
+                            t0:32 = mem32[stack + frame.in_h]
+                            if t0 ~= 0 then
                                 a2 := t0
                                 a2 <<= 8
                                 a2 -= t0
                                 a2 += 8
                                 a2 >>= 4
-                                a0 := cur_px
-                                invoke color.blend_linear_over
-                                cur_px := res
+                                t0:32 = mem32[stack + frame.ry]
+                                t1:32 = mem32[stack + frame.hi_row]
+                                if t0 == t1 then
+                                    a0 := cur_px
+                                    invoke color.blend_linear_over
+                                    cur_px := res
+                                else
+                                    t1:32 = mem32[stack + frame.box_flags]
+                                    if t1 ~= 0 then
+                                        t1:32 = mem32[stack + frame.hi_bot_row]
+                                        if t0 == t1 then
+                                            a1:32 = mem32[stack + frame.hi_bot_c]
+                                            if a1 ~= 0 then
+                                                a0 := cur_px
+                                                invoke color.blend_linear_over
+                                                cur_px := res
+                                            end
+                                        else
+                                            t0:32 = mem32[stack + frame.rx]
+                                            t1:32 = mem32[stack + frame.hi_left_col]
+                                            if t0 == t1 then
+                                                a1:32 = mem32[stack + frame.hi_side_c]
+                                                if a1 ~= 0 then
+                                                    a0 := cur_px
+                                                    invoke color.blend_linear_over
+                                                    cur_px := res
+                                                end
+                                            else
+                                                t1:32 = mem32[stack + frame.hi_right_col]
+                                                if t0 == t1 then
+                                                    a1:32 = mem32[stack + frame.hi_side_c]
+                                                    if a1 ~= 0 then
+                                                        a0 := cur_px
+                                                        invoke color.blend_linear_over
+                                                        cur_px := res
+                                                    end
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
                             end
                         end
 

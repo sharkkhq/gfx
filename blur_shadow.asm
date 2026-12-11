@@ -37,6 +37,34 @@ assert ShadowSpec.offset_y      == 20
 assert ShadowSpec.spread        == 24
 assert ShadowSpec.alpha         == 28
 
+// Extended soft rounded elevation drop shadow / crisp catch-light specification (40 bytes, align 4)
+// First 32 bytes are layout-identical to ShadowSpec; adds independent offset_x and RGB color.
+struct ShadowSpecEx, layout=c
+    x:             i32      // +0   caster box left coordinate
+    y:             i32      // +4   caster box top coordinate
+    width:         i32      // +8   caster box width in pixels
+    height:        i32      // +12  caster box height in pixels
+    corner_radius: i32      // +16  caster outer corner radius in pixels
+    offset_y:      i32      // +20  vertical drop shadow offset in pixels
+    spread:        i32      // +24  shadow blur/spread radius in pixels (0 = crisp offset bevel)
+    alpha:         u32      // +28  peak shadow alpha (0..255, linear-light)
+    offset_x:      i32      // +32  horizontal shadow offset in pixels (does not shift caster cutout)
+    color_rgb:     u32      // +36  shadow RGB 0x00RRGGBB (0x000000 = black, 0xFFFFFF = catch-light)
+end
+
+assert ShadowSpecEx.SIZE          == 40
+assert ShadowSpecEx.ALIGN         == 4
+assert ShadowSpecEx.x             == 0
+assert ShadowSpecEx.y             == 4
+assert ShadowSpecEx.width         == 8
+assert ShadowSpecEx.height        == 12
+assert ShadowSpecEx.corner_radius == 16
+assert ShadowSpecEx.offset_y      == 20
+assert ShadowSpecEx.spread        == 24
+assert ShadowSpecEx.alpha         == 28
+assert ShadowSpecEx.offset_x      == 32
+assert ShadowSpecEx.color_rgb     == 36
+
 // ============================================================================
 // Machine-Checked Routine Contracts
 // ============================================================================
@@ -53,6 +81,29 @@ contract blur_box_separable
     stack_net 0
 end
 
+// blur_backdrop_linear(pixels: *u32, width: u32, height: u32, stride_px: u32, radius: u32, scratch_row: *u32)
+// True 12-bit linear-light O(W*H) separable box blur for opaque sRGB backdrop surfaces (frosted glass / wallpaper).
+// Eliminates gamma-2.2 dark fringing and muddy saturated blurs.
+// hydro: function blur_backdrop_linear(pixels: *u32, width: u32, height: u32, stride_px: u32, radius: u32, scratch_row: *u32)
+contract blur_backdrop_linear
+    inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5
+    outputs   none
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 256
+    stack_net 0
+end
+
+// draw_elevation_shadow_ex(surf: *blit.BlitSurface, spec: *const ShadowSpecEx)
+// Linear-light multi-layer rounded drop shadow or crisp offset bevel (spread=0), arbitrary RGB color & offset_x.
+// hydro: function draw_elevation_shadow_ex(surf: *blit.BlitSurface, spec: *const ShadowSpecEx)
+contract draw_elevation_shadow_ex
+    inputs    abi.arg0, abi.arg1
+    outputs   none
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 576
+    stack_net 0
+end
+
 // draw_elevation_shadow(surf: *blit.BlitSurface, spec: *const ShadowSpec)
 // Multi-layer elementary-style soft rounded drop shadow clipped to surf.clip_*, skipping opaque caster interior.
 // hydro: function draw_elevation_shadow(surf: *blit.BlitSurface, spec: *const ShadowSpec)
@@ -60,7 +111,7 @@ contract draw_elevation_shadow
     inputs    abi.arg0, abi.arg1
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
-    stack_max 320
+    stack_max 640
     stack_net 0
 end
 
@@ -490,11 +541,470 @@ blur_box_separable:
         ret
     end
 
+// blur_backdrop_linear(arg0=pixels, arg1=width, arg2=height, arg3=stride_px, arg4=radius, arg5=scratch_row)
+// True 12-bit linear-light separable sliding-window box blur for opaque sRGB backdrop surfaces.
+blur_backdrop_linear:
+    do
+        let pix_in @ abi.arg0, w_in @ abi.arg1, h_in @ abi.arg2
+        let str_in @ abi.arg3, rad_in @ abi.arg4, scr_in @ abi.arg5
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3
+        let res @ abi.ret0
+        let t0 @ abi.t0, t1 @ abi.t1
+
+        if pix_in == 0 then
+            ret
+        end
+        if scr_in == 0 then
+            ret
+        end
+        w_in:32   := w_in:32
+        h_in:32   := h_in:32
+        str_in:32 := str_in:32
+        rad_in:32 := rad_in:32
+        if w_in == 0 then
+            ret
+        end
+        if h_in == 0 then
+            ret
+        end
+        if str_in <u w_in then
+            ret
+        end
+        if rad_in == 0 then
+            ret
+        end
+        if rad_in >u BLUR_MAX_RADIUS then
+            rad_in = BLUR_MAX_RADIUS
+        end
+
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pixels: u64, width: u64, height: u64, stride_b: u64, rad: u64, scratch: u64, outer: u64, last_idx: u64, cur_px: u64, out_px: u64), align 16
+            let acc_r @ abi.s0, acc_g @ abi.s1, acc_b @ abi.s2
+            let recip_r @ abi.s3, half_r @ abi.s4, idx_r @ abi.s5
+
+            mem64[stack + frame.pixels] = pix_in
+            mem64[stack + frame.width] = w_in
+            mem64[stack + frame.height] = h_in
+            t0 := str_in
+            t0 <<= 2
+            mem64[stack + frame.stride_b] = t0
+            mem64[stack + frame.rad] = rad_in
+            mem64[stack + frame.scratch] = scr_in
+
+            // recip = ((1 << 32) + (k >> 1)) / k where k = 2 * rad + 1
+            a1 := rad_in
+            a1 <<= 1
+            a1 += 1
+            movi @a0, 4294967296
+            t0 := a1
+            t0 >>= 1
+            a0 += t0
+            invoke math.divide_unsigned_64
+            recip_r := res
+            movi @half_r, 2147483648
+
+            // ================================================================
+            // Pass 1: Horizontal linear-light sliding-window blur (row by row)
+            // ================================================================
+            t0 = mem64[stack + frame.width]
+            t0 -= 1
+            mem64[stack + frame.last_idx] = t0
+
+            t0 = 0
+            mem64[stack + frame.outer] = t0
+            t1 = mem64[stack + frame.height]
+            while t0 <u t1 do
+                a1 = mem64[stack + frame.stride_b]
+                a1 *= t0
+                t0 = mem64[stack + frame.pixels]
+                a1 += t0
+
+                // Seed window at x = 0: (rad + 1) copies of row[0] in 12-bit linear light
+                a2:32 = mem32[a1]
+                a3 = mem64[stack + frame.rad]
+                a3 += 1
+
+                a0 := a2
+                a0 &= 0xFF
+                invoke color.to_linear12
+                acc_b := res
+                acc_b *= a3
+
+                a0 := a2
+                a0 >>= 8
+                a0 &= 0xFF
+                invoke color.to_linear12
+                acc_g := res
+                acc_g *= a3
+
+                a0 := a2
+                a0 >>= 16
+                a0 &= 0xFF
+                invoke color.to_linear12
+                acc_r := res
+                acc_r *= a3
+
+                // Add right side k = 1 .. rad (clamped to width - 1)
+                idx_r = 1
+                a3 = mem64[stack + frame.rad]
+                while idx_r <=u a3 do
+                    t0 := idx_r
+                    t1 = mem64[stack + frame.last_idx]
+                    if t0 >u t1 then
+                        t0 := t1
+                    end
+                    a2:32 = mem32[a1 + t0 * 4]
+                    a0 := a2
+                    a0 &= 0xFF
+                    invoke color.to_linear12
+                    acc_b += res
+                    a0 := a2
+                    a0 >>= 8
+                    a0 &= 0xFF
+                    invoke color.to_linear12
+                    acc_g += res
+                    a0 := a2
+                    a0 >>= 16
+                    a0 &= 0xFF
+                    invoke color.to_linear12
+                    acc_r += res
+                    idx_r += 1
+                end
+
+                // Slide x = 0 .. width - 1
+                idx_r = 0
+                a3 = mem64[stack + frame.width]
+                while idx_r <u a3 do
+                    // Encode linear12 averages back to sRGB (alpha = 0xFF)
+                    movi @t1, 0xFF000000
+                    mem64[stack + frame.out_px] = t1
+
+                    a0 := acc_b
+                    a0 *= recip_r
+                    a0 += half_r
+                    a0 >>= 32
+                    invoke color.from_linear12
+                    t1 = mem64[stack + frame.out_px]
+                    t1 |= res
+                    mem64[stack + frame.out_px] = t1
+
+                    a0 := acc_g
+                    a0 *= recip_r
+                    a0 += half_r
+                    a0 >>= 32
+                    invoke color.from_linear12
+                    res <<= 8
+                    t1 = mem64[stack + frame.out_px]
+                    t1 |= res
+                    mem64[stack + frame.out_px] = t1
+
+                    a0 := acc_r
+                    a0 *= recip_r
+                    a0 += half_r
+                    a0 >>= 32
+                    invoke color.from_linear12
+                    res <<= 16
+                    t1 = mem64[stack + frame.out_px]
+                    t1 |= res
+                    a2 = mem64[stack + frame.scratch]
+                    mem32[a2 + idx_r * 4] = t1:32
+
+                    // Remove left sample max(0, x - rad)
+                    t0 = mem64[stack + frame.rad]
+                    if idx_r >u t0 then
+                        t1 := idx_r
+                        t1 -= t0
+                    else
+                        t1 = 0
+                    end
+                    a2:32 = mem32[a1 + t1 * 4]
+                    a0 := a2
+                    a0 &= 0xFF
+                    invoke color.to_linear12
+                    acc_b -= res
+                    a0 := a2
+                    a0 >>= 8
+                    a0 &= 0xFF
+                    invoke color.to_linear12
+                    acc_g -= res
+                    a0 := a2
+                    a0 >>= 16
+                    a0 &= 0xFF
+                    invoke color.to_linear12
+                    acc_r -= res
+
+                    // Add right sample min(last_idx, x + rad + 1)
+                    t0 = mem64[stack + frame.rad]
+                    t1 := idx_r
+                    t1 += t0
+                    t1 += 1
+                    t0 = mem64[stack + frame.last_idx]
+                    if t1 >u t0 then
+                        t1 := t0
+                    end
+                    a2:32 = mem32[a1 + t1 * 4]
+                    a0 := a2
+                    a0 &= 0xFF
+                    invoke color.to_linear12
+                    acc_b += res
+                    a0 := a2
+                    a0 >>= 8
+                    a0 &= 0xFF
+                    invoke color.to_linear12
+                    acc_g += res
+                    a0 := a2
+                    a0 >>= 16
+                    a0 &= 0xFF
+                    invoke color.to_linear12
+                    acc_r += res
+
+                    idx_r += 1
+                end
+
+                // Copy blurred row from scratch back to row buffer
+                idx_r = 0
+                a2 = mem64[stack + frame.scratch]
+                while idx_r <u a3 do
+                    t0:32 = mem32[a2 + idx_r * 4]
+                    mem32[a1 + idx_r * 4] = t0:32
+                    idx_r += 1
+                end
+
+                t0 = mem64[stack + frame.outer]
+                t0 += 1
+                mem64[stack + frame.outer] = t0
+                t1 = mem64[stack + frame.height]
+            end
+
+            // ================================================================
+            // Pass 2: Vertical linear-light sliding-window blur (column by column)
+            // ================================================================
+            t0 = mem64[stack + frame.height]
+            t0 -= 1
+            mem64[stack + frame.last_idx] = t0
+
+            t0 = 0
+            mem64[stack + frame.outer] = t0
+            t1 = mem64[stack + frame.width]
+            while t0 <u t1 do
+                a1 = mem64[stack + frame.pixels]
+                a0 := t0
+                a0 <<= 2
+                a1 += a0
+
+                // Seed window at y = 0: (rad + 1) copies of col[0] in 12-bit linear light
+                a2:32 = mem32[a1]
+                a3 = mem64[stack + frame.rad]
+                a3 += 1
+
+                a0 := a2
+                a0 &= 0xFF
+                invoke color.to_linear12
+                acc_b := res
+                acc_b *= a3
+
+                a0 := a2
+                a0 >>= 8
+                a0 &= 0xFF
+                invoke color.to_linear12
+                acc_g := res
+                acc_g *= a3
+
+                a0 := a2
+                a0 >>= 16
+                a0 &= 0xFF
+                invoke color.to_linear12
+                acc_r := res
+                acc_r *= a3
+
+                // Add bottom side k = 1 .. rad (clamped to height - 1)
+                idx_r = 1
+                a3 = mem64[stack + frame.rad]
+                while idx_r <=u a3 do
+                    t0 := idx_r
+                    t1 = mem64[stack + frame.last_idx]
+                    if t0 >u t1 then
+                        t0 := t1
+                    end
+                    t1 = mem64[stack + frame.stride_b]
+                    t0 *= t1
+                    a2:32 = mem32[a1 + t0]
+                    a0 := a2
+                    a0 &= 0xFF
+                    invoke color.to_linear12
+                    acc_b += res
+                    a0 := a2
+                    a0 >>= 8
+                    a0 &= 0xFF
+                    invoke color.to_linear12
+                    acc_g += res
+                    a0 := a2
+                    a0 >>= 16
+                    a0 &= 0xFF
+                    invoke color.to_linear12
+                    acc_r += res
+                    idx_r += 1
+                end
+
+                // Slide y = 0 .. height - 1
+                idx_r = 0
+                a3 = mem64[stack + frame.height]
+                while idx_r <u a3 do
+                    movi @t1, 0xFF000000
+                    mem64[stack + frame.out_px] = t1
+
+                    a0 := acc_b
+                    a0 *= recip_r
+                    a0 += half_r
+                    a0 >>= 32
+                    invoke color.from_linear12
+                    t1 = mem64[stack + frame.out_px]
+                    t1 |= res
+                    mem64[stack + frame.out_px] = t1
+
+                    a0 := acc_g
+                    a0 *= recip_r
+                    a0 += half_r
+                    a0 >>= 32
+                    invoke color.from_linear12
+                    res <<= 8
+                    t1 = mem64[stack + frame.out_px]
+                    t1 |= res
+                    mem64[stack + frame.out_px] = t1
+
+                    a0 := acc_r
+                    a0 *= recip_r
+                    a0 += half_r
+                    a0 >>= 32
+                    invoke color.from_linear12
+                    res <<= 16
+                    t1 = mem64[stack + frame.out_px]
+                    t1 |= res
+                    a2 = mem64[stack + frame.scratch]
+                    mem32[a2 + idx_r * 4] = t1:32
+
+                    // Remove top sample max(0, y - rad)
+                    t0 = mem64[stack + frame.rad]
+                    if idx_r >u t0 then
+                        t1 := idx_r
+                        t1 -= t0
+                    else
+                        t1 = 0
+                    end
+                    t0 = mem64[stack + frame.stride_b]
+                    t1 *= t0
+                    a2:32 = mem32[a1 + t1]
+                    a0 := a2
+                    a0 &= 0xFF
+                    invoke color.to_linear12
+                    acc_b -= res
+                    a0 := a2
+                    a0 >>= 8
+                    a0 &= 0xFF
+                    invoke color.to_linear12
+                    acc_g -= res
+                    a0 := a2
+                    a0 >>= 16
+                    a0 &= 0xFF
+                    invoke color.to_linear12
+                    acc_r -= res
+
+                    // Add bottom sample min(last_idx, y + rad + 1)
+                    t0 = mem64[stack + frame.rad]
+                    t1 := idx_r
+                    t1 += t0
+                    t1 += 1
+                    t0 = mem64[stack + frame.last_idx]
+                    if t1 >u t0 then
+                        t1 := t0
+                    end
+                    t0 = mem64[stack + frame.stride_b]
+                    t1 *= t0
+                    a2:32 = mem32[a1 + t1]
+                    a0 := a2
+                    a0 &= 0xFF
+                    invoke color.to_linear12
+                    acc_b += res
+                    a0 := a2
+                    a0 >>= 8
+                    a0 &= 0xFF
+                    invoke color.to_linear12
+                    acc_g += res
+                    a0 := a2
+                    a0 >>= 16
+                    a0 &= 0xFF
+                    invoke color.to_linear12
+                    acc_r += res
+
+                    idx_r += 1
+                end
+
+                // Copy blurred column from scratch back into column x
+                idx_r = 0
+                a2 = mem64[stack + frame.scratch]
+                t1 = mem64[stack + frame.stride_b]
+                while idx_r <u a3 do
+                    t0:32 = mem32[a2 + idx_r * 4]
+                    mem32[a1] = t0:32
+                    a1 += t1
+                    idx_r += 1
+                end
+
+                t0 = mem64[stack + frame.outer]
+                t0 += 1
+                mem64[stack + frame.outer] = t0
+                t1 = mem64[stack + frame.width]
+            end
+        end
+        ret
+    end
+
 // draw_elevation_shadow(arg0=surf:*BlitSurface, arg1=spec:*ShadowSpec)
-// Multi-layer elementary-style soft rounded drop shadow clipped strictly to surf.clip_*,
-// masking out the entire caster rounded rectangle (O(1) scanline skip + exact corner arc test)
-// so translucent glass surfaces never suffer dark edge bleed or lighter-center artifacts.
+// Backward-compatible adapter mapping ShadowSpec -> ShadowSpecEx (offset_x=0, color_rgb=0x000000).
 draw_elevation_shadow:
+    do
+        let surf_in @ abi.arg0, spec_in @ abi.arg1
+        let a1 @ abi.arg1
+        let t0 @ abi.t0, t1 @ abi.t1
+
+        if surf_in == 0 then
+            ret
+        end
+        if spec_in == 0 then
+            ret
+        end
+
+        frame save abi.lr, locals(ex: u8[ShadowSpecEx.SIZE]), align 16
+            addr_stack @t1, frame.ex
+            t0:32 = mem32[spec_in + ShadowSpec.x]
+            mem32[t1 + ShadowSpecEx.x] = t0:32
+            t0:32 = mem32[spec_in + ShadowSpec.y]
+            mem32[t1 + ShadowSpecEx.y] = t0:32
+            t0:32 = mem32[spec_in + ShadowSpec.width]
+            mem32[t1 + ShadowSpecEx.width] = t0:32
+            t0:32 = mem32[spec_in + ShadowSpec.height]
+            mem32[t1 + ShadowSpecEx.height] = t0:32
+            t0:32 = mem32[spec_in + ShadowSpec.corner_radius]
+            mem32[t1 + ShadowSpecEx.corner_radius] = t0:32
+            t0:32 = mem32[spec_in + ShadowSpec.offset_y]
+            mem32[t1 + ShadowSpecEx.offset_y] = t0:32
+            t0:32 = mem32[spec_in + ShadowSpec.spread]
+            mem32[t1 + ShadowSpecEx.spread] = t0:32
+            t0:32 = mem32[spec_in + ShadowSpec.alpha]
+            mem32[t1 + ShadowSpecEx.alpha] = t0:32
+            t0 = 0
+            mem32[t1 + ShadowSpecEx.offset_x] = t0:32
+            mem32[t1 + ShadowSpecEx.color_rgb] = t0:32
+            a1 := t1
+            invoke draw_elevation_shadow_ex
+        end
+        ret
+    end
+
+// draw_elevation_shadow_ex(arg0=surf:*BlitSurface, arg1=spec:*ShadowSpecEx)
+// True 12-bit linear-light soft rounded drop shadow OR crisp offset bevel (spread=0),
+// supporting arbitrary RGB color (including light catch-lights) and independent offset_x,
+// masking out the unshifted caster rounded rectangle cleanly.
+draw_elevation_shadow_ex:
     do
         let surf_in @ abi.arg0, spec_in @ abi.arg1
         let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2
@@ -508,7 +1018,7 @@ draw_elevation_shadow:
             ret
         end
 
-        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(surf: u64, cy: u64, pixels: u64, stride: u64, bx: u64, by: u64, bw: u64, bh: u64, rad: u64, rad2: u64, max_d: u64, inv_max_d: u64, peak_a: u64, bx1: u64, cy1: u64, iy0: u64, iy1: u64, skip_x0: u64, skip_x1: u64, skip_y0: u64, skip_y1: u64, x0: u64, rad2_sq: u64, ciy0: u64, y1: u64, py: u64, ciy1: u64, dst_ptr: u64, cqy: u64, row_s0: u64, row_s1: u64), align 16
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(surf: u64, cy: u64, pixels: u64, stride: u64, bx: u64, sx: u64, by: u64, bw: u64, bh: u64, rad: u64, rad2: u64, max_d: u64, inv_max_d: u64, peak_a: u64, shadow_argb: u64, bx1: u64, sx1: u64, cy1: u64, iy0: u64, iy1: u64, skip_x0: u64, skip_x1: u64, skip_y0: u64, skip_y1: u64, x0: u64, rad2_sq: u64, cix0: u64, cix1: u64, ciy0: u64, y1: u64, py: u64, ciy1: u64, dst_ptr: u64, cqy: u64, row_s0: u64, row_s1: u64), align 16
             let px @ abi.s0, x1_r @ abi.s1, ix0_r @ abi.s2, ix1_r @ abi.s3, qy_r @ abi.s4, qx @ abi.s5
 
             mem64[stack + frame.surf] = surf_in
@@ -520,9 +1030,9 @@ draw_elevation_shadow:
             t0:32 = mem32[surf_in + blit.BlitSurface.stride_px]
             mem64[stack + frame.stride] = t0
 
-            // Load & validate ShadowSpec (keep spec pointer in ix0_r during setup)
+            // Load & validate ShadowSpecEx (keep spec pointer in ix0_r during setup)
             ix0_r := spec_in
-            t0:32 = mem32[ix0_r + ShadowSpec.width]
+            t0:32 = mem32[ix0_r + ShadowSpecEx.width]
             t0 <<= 32
             t0 >>>= 32
             if t0 <=s 0 then
@@ -530,7 +1040,7 @@ draw_elevation_shadow:
             end
             mem64[stack + frame.bw] = t0
 
-            t1:32 = mem32[ix0_r + ShadowSpec.height]
+            t1:32 = mem32[ix0_r + ShadowSpecEx.height]
             t1 <<= 32
             t1 >>>= 32
             if t1 <=s 0 then
@@ -538,17 +1048,17 @@ draw_elevation_shadow:
             end
             mem64[stack + frame.bh] = t1
 
-            a0:32 = mem32[ix0_r + ShadowSpec.spread]
+            a0:32 = mem32[ix0_r + ShadowSpecEx.spread]
             a0 <<= 32
             a0 >>>= 32
-            if a0 <=s 0 then
+            if a0 <s 0 then
                 goto .ret
             end
             a1 := a0
-            a1 <<= 1                // max_d = 2 * spread (half-pixel units)
+            a1 <<= 1                // max_d = 2 * spread (0 = crisp offset bevel)
             mem64[stack + frame.max_d] = a1
 
-            a2:32 = mem32[ix0_r + ShadowSpec.alpha]
+            a2:32 = mem32[ix0_r + ShadowSpecEx.alpha]
             if a2 == 0 then
                 goto .ret
             end
@@ -557,8 +1067,15 @@ draw_elevation_shadow:
             end
             mem64[stack + frame.peak_a] = a2
 
+            a2:32 = mem32[ix0_r + ShadowSpecEx.color_rgb]
+            movi @a0, 0x00FFFFFF
+            a2 &= a0
+            movi @a0, 0xFF000000
+            a2 |= a0
+            mem64[stack + frame.shadow_argb] = a2
+
             // Clamp corner_radius to [0, min(bw, bh) / 2]
-            a2:32 = mem32[ix0_r + ShadowSpec.corner_radius]
+            a2:32 = mem32[ix0_r + ShadowSpecEx.corner_radius]
             a2 <<= 32
             a2 >>>= 32
             if a2 <s 0 then
@@ -579,8 +1096,8 @@ draw_elevation_shadow:
             t1 *= t0                // rad2_sq = (2 * rad)^2 for exact corner arc cutout
             mem64[stack + frame.rad2_sq] = t1
 
-            // Caster origin (bx, cy), bounds [bx, bx1) x [cy, cy1), and inner skip box [bx+r, bx+bw-r) x [cy+r, cy+bh-r)
-            t0:32 = mem32[ix0_r + ShadowSpec.x]
+            // Unshifted caster origin (bx, cy), bounds [bx, bx1) x [cy, cy1), and caster core arc centers
+            t0:32 = mem32[ix0_r + ShadowSpecEx.x]
             t0 <<= 32
             t0 >>>= 32
             mem64[stack + frame.bx] = t0
@@ -588,14 +1105,30 @@ draw_elevation_shadow:
             t1 := t0
             t1 += a2
             mem64[stack + frame.skip_x0] = t1
+            t1 <<= 1
+            mem64[stack + frame.cix0] = t1
+
             t1 := t0
             a0 = mem64[stack + frame.bw]
             t1 += a0
             mem64[stack + frame.bx1] = t1
             t1 -= a2
             mem64[stack + frame.skip_x1] = t1
+            t1 <<= 1
+            mem64[stack + frame.cix1] = t1
 
-            t0:32 = mem32[ix0_r + ShadowSpec.y]
+            // Shifted shadow horizontal origin sx = bx + offset_x, sx1 = sx + bw
+            a0:32 = mem32[ix0_r + ShadowSpecEx.offset_x]
+            a0 <<= 32
+            a0 >>>= 32
+            t0 += a0
+            mem64[stack + frame.sx] = t0
+            t1 := t0
+            a0 = mem64[stack + frame.bw]
+            t1 += a0
+            mem64[stack + frame.sx1] = t1
+
+            t0:32 = mem32[ix0_r + ShadowSpecEx.y]
             t0 <<= 32
             t0 >>>= 32
             mem64[stack + frame.cy] = t0
@@ -614,18 +1147,18 @@ draw_elevation_shadow:
             mem64[stack + frame.ciy1] = t1
 
             // Shadow box vertical origin by = cy + offset_y
-            a0:32 = mem32[ix0_r + ShadowSpec.offset_y]
+            a0:32 = mem32[ix0_r + ShadowSpecEx.offset_y]
             a0 <<= 32
             a0 >>>= 32
             t0 += a0
             mem64[stack + frame.by] = t0
 
-            // Shadow & caster core arc-center X in 2x half-pixel coordinates
-            ix0_r = mem64[stack + frame.bx]
+            // Shifted shadow core arc-center X in 2x half-pixel coordinates
+            ix0_r = mem64[stack + frame.sx]
             ix0_r += a2
             ix0_r <<= 1
 
-            ix1_r = mem64[stack + frame.bx1]
+            ix1_r = mem64[stack + frame.sx1]
             ix1_r -= a2
             ix1_r <<= 1
 
@@ -641,21 +1174,26 @@ draw_elevation_shadow:
             t0 <<= 1
             mem64[stack + frame.iy1] = t0
 
-            // Precompute fixed-point scale inv_max_d = ((255 << 16) + (max_d >> 1)) / max_d
-            movi @a0, 16711680      // 255 << 16
+            // Precompute fixed-point scale inv_max_d = ((255 << 16) + (max_d >> 1)) / max_d when spread > 0
             a1 = mem64[stack + frame.max_d]
-            t0 := a1
-            t0 >>= 1
-            a0 += t0
-            invoke math.divide_unsigned_64
-            mem64[stack + frame.inv_max_d] = res
+            if a1 ~= 0 then
+                movi @a0, 16711680      // 255 << 16
+                t0 := a1
+                t0 >>= 1
+                a0 += t0
+                invoke math.divide_unsigned_64
+                mem64[stack + frame.inv_max_d] = res
+            else
+                t0 = 0
+                mem64[stack + frame.inv_max_d] = t0
+            end
 
-            // Clipped outer shadow bounding box: [bx - spread, bx + bw + spread) x [by - spread, by + bh + spread)
+            // Clipped outer shadow bounding box: [sx - spread, sx1 + spread) x [by - spread, by + bh + spread)
             px = mem64[stack + frame.surf]
             a0 = mem64[stack + frame.max_d]
             a0 >>= 1                // spread
 
-            t0 = mem64[stack + frame.bx]
+            t0 = mem64[stack + frame.sx]
             t0 -= a0
             t1:32 = mem32[px + blit.BlitSurface.clip_x0]
             t1 <<= 32
@@ -668,7 +1206,7 @@ draw_elevation_shadow:
             end
             mem64[stack + frame.x0] = t0
 
-            t0 = mem64[stack + frame.bx1]
+            t0 = mem64[stack + frame.sx1]
             t0 += a0
             t1:32 = mem32[px + blit.BlitSurface.clip_x1]
             t1 <<= 32
@@ -750,10 +1288,7 @@ draw_elevation_shadow:
                     mem64[stack + frame.cqy] = a0
                 end
 
-                // Precompute O(1) horizontal caster interior skip span [row_s0, row_s1) for scanline py:
-                // - Middle band [skip_y0, skip_y1): skip full caster width [bx, bx1)
-                // - Corner bands [cy, skip_y0) U [skip_y1, cy1): skip straight interior [skip_x0, skip_x1)
-                // - Outside [cy, cy1): no skip (row_s0 = x1_r, row_s1 = x1_r)
+                // Precompute O(1) horizontal unshifted caster interior skip span [row_s0, row_s1) for scanline py
                 a0 = mem64[stack + frame.cy]
                 a1 = mem64[stack + frame.cy1]
                 if t1 >=s a0 then
@@ -800,7 +1335,6 @@ draw_elevation_shadow:
                     if t0 <s t1 then
                         if px >=s t0 then
                             if px <s t1 then
-                                // Jump px directly to min(row_s1, x1_r)
                                 if t1 >s x1_r then
                                     t1 := x1_r
                                 end
@@ -816,21 +1350,7 @@ draw_elevation_shadow:
                         end
                     end
 
-                    // Compute horizontal core distance qx at pixel center px2 = 2*px + 1
-                    a0 := px
-                    a0 <<= 1
-                    a0 += 1
-                    if a0 <s ix0_r then
-                        qx := ix0_r
-                        qx -= a0
-                    elseif a0 >s ix1_r then
-                        qx := a0
-                        qx -= ix1_r
-                    else
-                        qx = 0
-                    end
-
-                    // Exact caster rounded-corner cutout: never paint shadow inside the caster rounded rect!
+                    // Exact unshifted caster rounded-corner cutout: never paint shadow inside the caster rounded rect!
                     t0 = mem64[stack + frame.py]
                     t1 = mem64[stack + frame.cy]
                     if t0 >=s t1 then
@@ -840,8 +1360,20 @@ draw_elevation_shadow:
                             if px >=s t0 then
                                 t0 = mem64[stack + frame.bx1]
                                 if px <s t0 then
-                                    a0 := qx
-                                    a0 *= qx
+                                    a0 := px
+                                    a0 <<= 1
+                                    a0 += 1
+                                    a1 = mem64[stack + frame.cix0]
+                                    a2 = mem64[stack + frame.cix1]
+                                    if a0 <s a1 then
+                                        a1 -= a0
+                                        a0 := a1
+                                    elseif a0 >s a2 then
+                                        a0 -= a2
+                                    else
+                                        a0 = 0
+                                    end
+                                    a0 *= a0
                                     t1 = mem64[stack + frame.cqy]
                                     t1 *= t1
                                     a0 += t1
@@ -858,7 +1390,21 @@ draw_elevation_shadow:
                         end
                     end
 
-                    // Exact Euclidean distance to core rect (0 sqrt on straight edges!)
+                    // Compute horizontal shifted shadow core distance qx at pixel center px2 = 2*px + 1
+                    a0 := px
+                    a0 <<= 1
+                    a0 += 1
+                    if a0 <s ix0_r then
+                        qx := ix0_r
+                        qx -= a0
+                    elseif a0 >s ix1_r then
+                        qx := a0
+                        qx -= ix1_r
+                    else
+                        qx = 0
+                    end
+
+                    // Exact Euclidean distance to shifted shadow core rect (0 sqrt on straight edges!)
                     if qx == 0 then
                         t0 := qy_r
                     elseif qy_r == 0 then
@@ -882,7 +1428,14 @@ draw_elevation_shadow:
                     end
 
                     t1 = mem64[stack + frame.max_d]
-                    if t0 <u t1 then
+                    if t1 == 0 then
+                        // Crisp 0-blur offset bevel: full peak_a inside shifted silhouette (d_out == 0)
+                        if t0 == 0 then
+                            t0 = mem64[stack + frame.peak_a]
+                        else
+                            t0 = 0
+                        end
+                    elseif t0 <u t1 then
                         // u = max_d - d_out (1..max_d), strictly monotonic decreasing with distance
                         t1 -= t0
                         a0 = mem64[stack + frame.inv_max_d]
@@ -912,16 +1465,18 @@ draw_elevation_shadow:
                         if t0 >u 255 then
                             t0 = 255
                         end
+                    else
+                        t0 = 0
+                    end
 
-                        if t0 ~= 0 then
-                            a1 = mem64[stack + frame.dst_ptr]
-                            a0:32 = mem32[a1]
-                            a1 = 0              // black shadow RGB (#000000)
-                            a2 := t0
-                            invoke color.blend_straight_over
-                            a1 = mem64[stack + frame.dst_ptr]
-                            mem32[a1] = res:32
-                        end
+                    if t0 ~= 0 then
+                        a1 = mem64[stack + frame.dst_ptr]
+                        a0:32 = mem32[a1]
+                        a1 = mem64[stack + frame.shadow_argb]
+                        a2 := t0
+                        invoke color.blend_linear_over
+                        a1 = mem64[stack + frame.dst_ptr]
+                        mem32[a1] = res:32
                     end
 
                     t1 = mem64[stack + frame.dst_ptr]
