@@ -496,49 +496,59 @@ draw_bordered_box_ex:
             a2:32 = mem32[stack + frame.box_flags]
             if a2 ~= 0 then
                 if t1 ~= 0 then
-                    // Bottom inner row = bh - 1 - (bottom_border ? b_w : 0)
-                    a0 := bh_r
-                    a0 -= 1
+                    // Bottom inner row = bh - 1 - b_w when bottom border active, else disabled (0xFFFFFFFF)
                     a1 := t0
                     a1 &= BORDER_SIDE_BOTTOM
                     if b_w ~= 0 then
                         if a1 ~= 0 then
+                            a0 := bh_r
+                            a0 -= 1
                             if a0 >=u b_w then
                                 a0 -= b_w
                             else
                                 a0 = 0
                             end
+                        else
+                            movi @a0, 0xFFFFFFFF
                         end
+                    else
+                        a0 := bh_r
+                        a0 -= 1
                     end
                     mem32[stack + frame.hi_bot_row] = a0:32
 
-                    // Left inner col = (left_border ? b_w : 0)
+                    // Left inner col = b_w when left border active, else disabled (0xFFFFFFFF for seamless .linked joins)
                     a1 := t0
                     a1 &= BORDER_SIDE_LEFT
                     if b_w ~= 0 then
                         if a1 ~= 0 then
                             a0 := b_w
                         else
-                            a0 = 0
+                            movi @a0, 0xFFFFFFFF
                         end
                     else
                         a0 = 0
                     end
                     mem32[stack + frame.hi_left_col] = a0:32
 
-                    // Right inner col = bw - 1 - (right_border ? b_w : 0)
-                    a0 := bw_r
-                    a0 -= 1
+                    // Right inner col = bw - 1 - b_w when right border active, else disabled (0xFFFFFFFF)
                     a1 := t0
                     a1 &= BORDER_SIDE_RIGHT
                     if b_w ~= 0 then
                         if a1 ~= 0 then
+                            a0 := bw_r
+                            a0 -= 1
                             if a0 >=u b_w then
                                 a0 -= b_w
                             else
                                 a0 = 0
                             end
+                        else
+                            movi @a0, 0xFFFFFFFF
                         end
+                    else
+                        a0 := bw_r
+                        a0 -= 1
                     end
                     mem32[stack + frame.hi_right_col] = a0:32
 
