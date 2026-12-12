@@ -170,6 +170,28 @@ contract dim_for_backdrop
     stack_net 0
 end
 
+// scale_alpha(argb: u32, alpha_u8: u32) -> out_argb: u32
+// Multiplies the alpha channel of argb by alpha_u8 / 255 (exact integer rounding), preserving RGB.
+// hydro: function scale_alpha(argb: u32, alpha_u8: u32): u32
+contract scale_alpha
+    inputs    abi.arg0, abi.arg1
+    outputs   abi.ret0
+    clobbers  abi.arg0, abi.arg1, abi.t0, abi.t1, flags
+    stack_max 0
+    stack_net 0
+end
+
+// lerp_accent_shade(from_accent: u32, to_accent: u32, shade_idx: u32, t_q16: u32) -> out_argb: u32
+// Interpolates between two Aqua accent ramp entries in 12-bit linear light (t_q16 in 0..65536).
+// hydro: function lerp_accent_shade(from_accent: u32, to_accent: u32, shade_idx: u32, t_q16: u32): u32
+contract lerp_accent_shade
+    inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3
+    outputs   abi.ret0
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 192
+    stack_net 0
+end
+
 // ============================================================================
 // Read-Only Palette & IEC 61966-2-1 Lookup Tables (region rodata)
 // ============================================================================
@@ -1268,6 +1290,108 @@ dim_for_backdrop:
             res &= t0
             res |= orig_a
             res:32 := res:32
+        end
+        ret
+    end
+
+// scale_alpha(argb: u32, alpha_u8: u32) -> out_argb: u32
+scale_alpha:
+    do
+        let argb @ abi.arg0, alpha @ abi.arg1
+        let res @ abi.ret0
+        let t0 @ abi.t0, t1 @ abi.t1
+
+        argb:32 := argb:32
+        alpha:32 := alpha:32
+
+        if alpha >=u 255 then
+            res:32 := argb:32
+            ret
+        end
+
+        t0 := argb
+        t0 >>= 24
+        t0 &= 0xFF
+        movi @t1, 0x00FFFFFF
+        argb &= t1
+
+        if alpha == 0 then
+            res:32 := argb:32
+            ret
+        end
+        if t0 == 0 then
+            res:32 := argb:32
+            ret
+        end
+
+        // Exact integer round(a * alpha_u8 / 255) = (x + (x >> 8)) >> 8 where x = a * alpha_u8 + 128
+        t0 *= alpha
+        t0 += 128
+        t1 := t0
+        t1 >>= 8
+        t0 += t1
+        t0 >>= 8
+        t0 <<= 24
+        t0 |= argb
+        res:32 := t0:32
+        ret
+    end
+
+// lerp_accent_shade(from_accent: u32, to_accent: u32, shade_idx: u32, t_q16: u32) -> out_argb: u32
+lerp_accent_shade:
+    do
+        let from_acc @ abi.arg0, to_acc @ abi.arg1, shade @ abi.arg2, t_q16 @ abi.arg3
+        let res @ abi.ret0
+        let t0 @ abi.t0
+
+        from_acc:32 := from_acc:32
+        to_acc:32 := to_acc:32
+        shade:32 := shade:32
+        t_q16:32 := t_q16:32
+
+        if from_acc == to_acc then
+            from_acc := to_acc
+            to_acc := shade
+            tail_invoke accent_shade
+        end
+        movi @t0, 65536
+        if t_q16 >=u t0 then
+            from_acc := to_acc
+            to_acc := shade
+            tail_invoke accent_shade
+        end
+        if t_q16 == 0 then
+            to_acc := shade
+            tail_invoke accent_shade
+        end
+
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, align 16
+            let saved_to @ abi.s0, saved_shade @ abi.s1, saved_t @ abi.s2
+
+            saved_to := to_acc
+            saved_shade := shade
+            saved_t := t_q16
+
+            // c0 = accent_shade(from_accent, shade_idx)
+            to_acc := shade
+            invoke accent_shade
+
+            // c1 = accent_shade(to_accent, shade_idx), preserving c0 in saved_to
+            t0 := saved_to
+            saved_to := res
+            from_acc := t0
+            to_acc := saved_shade
+            invoke accent_shade
+
+            // Convert t_q16 (1..65535) to t_u16 (clamp >= 65535 -> 65535) and lerp in linear light
+            to_acc := res
+            from_acc := saved_to
+            shade := saved_t
+            movi @t0, 65535
+            if shade >u t0 then
+                shade := t0
+            end
+            invoke lerp_linear_rgb
         end
         ret
     end

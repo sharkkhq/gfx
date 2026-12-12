@@ -12,8 +12,11 @@ import "user/lib/gfx/color.asm" as color
 // Constants & Caller-Owned Structs
 // ============================================================================
 
-BLIT_FLAG_PREMUL   = 1
-BLIT_FLAG_BILINEAR = 2
+BLIT_FLAG_PREMUL       = 1
+BLIT_FLAG_BILINEAR     = 2
+BLIT_FLAG_GLOBAL_ALPHA = 4
+BLIT_ALPHA_SHIFT       = 8
+BLIT_ALPHA_MASK        = 0xFF00
 
 BORDER_SIDE_TOP    = 1
 BORDER_SIDE_RIGHT  = 2
@@ -100,7 +103,7 @@ struct RetinaBlitSpec, layout=c
     dst_width:     i32      // +28  destination width in pixels
     dst_height:    i32      // +32  destination height in pixels
     corner_radius: i32      // +36  optional destination AA rounded corner radius (0 = square)
-    flags:         u32      // +40  BLIT_FLAG_PREMUL (1) | BLIT_FLAG_BILINEAR (2)
+    flags:         u32      // +40  BLIT_FLAG_PREMUL (1) | BLIT_FLAG_BILINEAR (2) | BLIT_FLAG_GLOBAL_ALPHA (4) | (alpha_u8 << 8)
     _pad:          u32      // +44  explicit tail padding
 end
 
@@ -116,6 +119,31 @@ assert RetinaBlitSpec.dst_width     == 28
 assert RetinaBlitSpec.dst_height    == 32
 assert RetinaBlitSpec.corner_radius == 36
 assert RetinaBlitSpec.flags         == 40
+
+// Linear-light XRGB8888 rectangle crossfade specification (48 bytes, align 8)
+struct CrossfadeRectSpec, layout=c
+    prev_pixels:   u64      // +0   *const u32 previous full-screen XRGB8888 buffer
+    next_pixels:   u64      // +8   *const u32 next full-screen XRGB8888 buffer
+    src_stride_px: u32      // +16  pixel stride of prev/next buffers
+    x:             i32      // +20  rect left (in both dst and src)
+    y:             i32      // +24  rect top
+    width:         i32      // +28  rect width
+    height:        i32      // +32  rect height
+    alpha_u8:      u32      // +36  0 = pure prev, 255 = pure next
+    _pad:          u64      // +40  0
+end
+
+assert CrossfadeRectSpec.SIZE          == 48
+assert CrossfadeRectSpec.ALIGN         == 8
+assert CrossfadeRectSpec.prev_pixels   == 0
+assert CrossfadeRectSpec.next_pixels   == 8
+assert CrossfadeRectSpec.src_stride_px == 16
+assert CrossfadeRectSpec.x             == 20
+assert CrossfadeRectSpec.y             == 24
+assert CrossfadeRectSpec.width         == 28
+assert CrossfadeRectSpec.height        == 32
+assert CrossfadeRectSpec.alpha_u8      == 36
+assert CrossfadeRectSpec._pad          == 40
 
 // ============================================================================
 // Machine-Checked Routine Contracts
@@ -188,6 +216,16 @@ contract blit_retina
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
     stack_max 768
+    stack_net 0
+end
+
+// crossfade_xrgb_rect(dst: *blit.BlitSurface, spec: *const CrossfadeRectSpec)
+// hydro: function crossfade_xrgb_rect(dst: *blit.BlitSurface, spec: *const CrossfadeRectSpec)
+contract crossfade_xrgb_rect
+    inputs    abi.arg0, abi.arg1
+    outputs   none
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 160
     stack_net 0
 end
 
@@ -2040,7 +2078,7 @@ blit_retina:
             ret
         end
 
-        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(src_surf: u8[40], op_buf: u8[32], surf: u64, dst_pix: u64, dst_str: u64, src_pix: u64, src_w: u64, src_h: u64, src_str: u64, dx: u64, dy: u64, dw: u64, dh: u64, rad: u64, flags: u64, x0: u64, y0: u64, x1: u64, y1: u64, py: u64, px: u64, dst_ptr: u64, sy_q16: u64, sx_q16: u64, step_x: u64, step_y: u64, u_max: u64, v_max: u64, sample: u64), align 16
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(src_surf: u8[40], op_buf: u8[32], surf: u64, dst_pix: u64, dst_str: u64, src_pix: u64, src_w: u64, src_h: u64, src_str: u64, dx: u64, dy: u64, dw: u64, dh: u64, rad: u64, flags: u64, g_alpha: u64, x0: u64, y0: u64, x1: u64, y1: u64, py: u64, px: u64, dst_ptr: u64, sy_q16: u64, sx_q16: u64, step_x: u64, step_y: u64, u_max: u64, v_max: u64, sample: u64), align 16
             let c00 @ abi.s0, c10 @ abi.s1, c01 @ abi.s2, c11 @ abi.s3, fx @ abi.s4, fy @ abi.s5
 
             mem64[stack + frame.surf] = surf_in
@@ -2123,6 +2161,20 @@ blit_retina:
             t0:32 = mem32[spec_in + RetinaBlitSpec.flags]
             mem64[stack + frame.flags] = t0
 
+            // Extract optional global alpha modulation (0 = early out, 255 = full opacity fast paths)
+            t1 := t0
+            t1 &= BLIT_FLAG_GLOBAL_ALPHA
+            if t1 ~= 0 then
+                t0 >>= BLIT_ALPHA_SHIFT
+                t0 &= 0xFF
+                if t0 == 0 then
+                    goto .ret
+                end
+            else
+                t0 = 255
+            end
+            mem64[stack + frame.g_alpha] = t0
+
             // Initialize stack-local BlitSurface for source so we can delegate to std/gfx/blit.asm
             addr_stack @a0, frame.src_surf
             a1 = mem64[stack + frame.src_pix]
@@ -2134,117 +2186,121 @@ blit_retina:
                 goto .ret
             end
 
-            // Check 1:1 fast delegation paths (zero duplication of std/gfx/blit.asm!)
-            t0 = mem64[stack + frame.src_w]
-            t1 = mem64[stack + frame.dw]
-            if t0 == t1 then
-                t0 = mem64[stack + frame.src_h]
-                t1 = mem64[stack + frame.dh]
+            // Check 1:1 and unrounded scaled fast delegation paths (only when g_alpha == 255)
+            t0 = mem64[stack + frame.g_alpha]
+            if t0 == 255 then
+                // Check 1:1 fast delegation paths (zero duplication of std/gfx/blit.asm!)
+                t0 = mem64[stack + frame.src_w]
+                t1 = mem64[stack + frame.dw]
                 if t0 == t1 then
-                    t0 = mem64[stack + frame.rad]
-                    t1 = mem64[stack + frame.flags]
-                    t1 &= BLIT_FLAG_PREMUL
-                    if t0 == 0 then
-                        addr_stack @a2, frame.op_buf
-                        t0 = 0
-                        mem32[a2 + blit.BlitCopyOp.sx] = t0:32
-                        mem32[a2 + blit.BlitCopyOp.sy] = t0:32
-                        t0 = mem64[stack + frame.dx]
-                        mem32[a2 + blit.BlitCopyOp.dx] = t0:32
-                        t0 = mem64[stack + frame.dy]
-                        mem32[a2 + blit.BlitCopyOp.dy] = t0:32
-                        t0 = mem64[stack + frame.dw]
-                        mem32[a2 + blit.BlitCopyOp.w] = t0:32
-                        t0 = mem64[stack + frame.dh]
-                        mem32[a2 + blit.BlitCopyOp.h] = t0:32
-                        a0 = mem64[stack + frame.surf]
-                        addr_stack @a1, frame.src_surf
-                        if t1 ~= 0 then
-                            invoke blit.copy_premul
-                        else
-                            invoke blit.copy_opaque
+                    t0 = mem64[stack + frame.src_h]
+                    t1 = mem64[stack + frame.dh]
+                    if t0 == t1 then
+                        t0 = mem64[stack + frame.rad]
+                        t1 = mem64[stack + frame.flags]
+                        t1 &= BLIT_FLAG_PREMUL
+                        if t0 == 0 then
+                            addr_stack @a2, frame.op_buf
+                            t0 = 0
+                            mem32[a2 + blit.BlitCopyOp.sx] = t0:32
+                            mem32[a2 + blit.BlitCopyOp.sy] = t0:32
+                            t0 = mem64[stack + frame.dx]
+                            mem32[a2 + blit.BlitCopyOp.dx] = t0:32
+                            t0 = mem64[stack + frame.dy]
+                            mem32[a2 + blit.BlitCopyOp.dy] = t0:32
+                            t0 = mem64[stack + frame.dw]
+                            mem32[a2 + blit.BlitCopyOp.w] = t0:32
+                            t0 = mem64[stack + frame.dh]
+                            mem32[a2 + blit.BlitCopyOp.h] = t0:32
+                            a0 = mem64[stack + frame.surf]
+                            addr_stack @a1, frame.src_surf
+                            if t1 ~= 0 then
+                                invoke blit.copy_premul
+                            else
+                                invoke blit.copy_opaque
+                            end
+                            goto .ret
+                        elseif t1 ~= 0 then
+                            addr_stack @a2, frame.op_buf
+                            t1 = 0
+                            mem32[a2 + blit.BlitCopyOp.sx] = t1:32
+                            mem32[a2 + blit.BlitCopyOp.sy] = t1:32
+                            t1 = mem64[stack + frame.dx]
+                            mem32[a2 + blit.BlitCopyOp.dx] = t1:32
+                            t1 = mem64[stack + frame.dy]
+                            mem32[a2 + blit.BlitCopyOp.dy] = t1:32
+                            t1 = mem64[stack + frame.dw]
+                            mem32[a2 + blit.BlitCopyOp.w] = t1:32
+                            t1 = mem64[stack + frame.dh]
+                            mem32[a2 + blit.BlitCopyOp.h] = t1:32
+                            mem32[a2 + blit.BlitRoundOp.radius_px] = t0:32
+                            t0 = blit.MODE_PREMUL
+                            mem32[a2 + blit.BlitRoundOp.mode] = t0:32
+                            a0 = mem64[stack + frame.surf]
+                            addr_stack @a1, frame.src_surf
+                            invoke blit.copy_rounded
+                            goto .ret
                         end
-                        goto .ret
-                    elseif t1 ~= 0 then
-                        addr_stack @a2, frame.op_buf
-                        t1 = 0
-                        mem32[a2 + blit.BlitCopyOp.sx] = t1:32
-                        mem32[a2 + blit.BlitCopyOp.sy] = t1:32
-                        t1 = mem64[stack + frame.dx]
-                        mem32[a2 + blit.BlitCopyOp.dx] = t1:32
-                        t1 = mem64[stack + frame.dy]
-                        mem32[a2 + blit.BlitCopyOp.dy] = t1:32
-                        t1 = mem64[stack + frame.dw]
-                        mem32[a2 + blit.BlitCopyOp.w] = t1:32
-                        t1 = mem64[stack + frame.dh]
-                        mem32[a2 + blit.BlitCopyOp.h] = t1:32
-                        mem32[a2 + blit.BlitRoundOp.radius_px] = t0:32
-                        t0 = blit.MODE_PREMUL
-                        mem32[a2 + blit.BlitRoundOp.mode] = t0:32
-                        a0 = mem64[stack + frame.surf]
-                        addr_stack @a1, frame.src_surf
-                        invoke blit.copy_rounded
-                        goto .ret
+                        // 1:1 opaque with rad > 0 falls through to clipped linear-light rounded fast path
                     end
-                    // 1:1 opaque with rad > 0 falls through to clipped linear-light rounded fast path
                 end
-            end
 
-            // Check unrounded scaled fast delegation paths to std/gfx/blit.asm
-            t0 = mem64[stack + frame.rad]
-            if t0 == 0 then
-                t0 = mem64[stack + frame.flags]
-                t1 := t0
-                t1 &= BLIT_FLAG_BILINEAR
-                a3 := t0
-                a3 &= BLIT_FLAG_PREMUL
-                if t1 == 0 then
-                    if a3 == 0 then
-                        // Nearest + opaque -> delegate to blit.scale_nearest
-                        addr_stack @a2, frame.op_buf
-                        t0 = 0
-                        mem32[a2 + blit.BlitScaleOp.sx] = t0:32
-                        mem32[a2 + blit.BlitScaleOp.sy] = t0:32
-                        t0 = mem64[stack + frame.src_w]
-                        mem32[a2 + blit.BlitScaleOp.sw] = t0:32
-                        t0 = mem64[stack + frame.src_h]
-                        mem32[a2 + blit.BlitScaleOp.sh] = t0:32
-                        t0 = mem64[stack + frame.dx]
-                        mem32[a2 + blit.BlitScaleOp.dx] = t0:32
-                        t0 = mem64[stack + frame.dy]
-                        mem32[a2 + blit.BlitScaleOp.dy] = t0:32
-                        t0 = mem64[stack + frame.dw]
-                        mem32[a2 + blit.BlitScaleOp.dw] = t0:32
-                        t0 = mem64[stack + frame.dh]
-                        mem32[a2 + blit.BlitScaleOp.dh] = t0:32
-                        a0 = mem64[stack + frame.surf]
-                        addr_stack @a1, frame.src_surf
-                        invoke blit.scale_nearest
-                        goto .ret
-                    end
-                else
-                    if a3 ~= 0 then
-                        // Bilinear + premul -> delegate to blit.scale_bilinear
-                        addr_stack @a2, frame.op_buf
-                        t0 = 0
-                        mem32[a2 + blit.BlitScaleOp.sx] = t0:32
-                        mem32[a2 + blit.BlitScaleOp.sy] = t0:32
-                        t0 = mem64[stack + frame.src_w]
-                        mem32[a2 + blit.BlitScaleOp.sw] = t0:32
-                        t0 = mem64[stack + frame.src_h]
-                        mem32[a2 + blit.BlitScaleOp.sh] = t0:32
-                        t0 = mem64[stack + frame.dx]
-                        mem32[a2 + blit.BlitScaleOp.dx] = t0:32
-                        t0 = mem64[stack + frame.dy]
-                        mem32[a2 + blit.BlitScaleOp.dy] = t0:32
-                        t0 = mem64[stack + frame.dw]
-                        mem32[a2 + blit.BlitScaleOp.dw] = t0:32
-                        t0 = mem64[stack + frame.dh]
-                        mem32[a2 + blit.BlitScaleOp.dh] = t0:32
-                        a0 = mem64[stack + frame.surf]
-                        addr_stack @a1, frame.src_surf
-                        invoke blit.scale_bilinear
-                        goto .ret
+                // Check unrounded scaled fast delegation paths to std/gfx/blit.asm
+                t0 = mem64[stack + frame.rad]
+                if t0 == 0 then
+                    t0 = mem64[stack + frame.flags]
+                    t1 := t0
+                    t1 &= BLIT_FLAG_BILINEAR
+                    a3 := t0
+                    a3 &= BLIT_FLAG_PREMUL
+                    if t1 == 0 then
+                        if a3 == 0 then
+                            // Nearest + opaque -> delegate to blit.scale_nearest
+                            addr_stack @a2, frame.op_buf
+                            t0 = 0
+                            mem32[a2 + blit.BlitScaleOp.sx] = t0:32
+                            mem32[a2 + blit.BlitScaleOp.sy] = t0:32
+                            t0 = mem64[stack + frame.src_w]
+                            mem32[a2 + blit.BlitScaleOp.sw] = t0:32
+                            t0 = mem64[stack + frame.src_h]
+                            mem32[a2 + blit.BlitScaleOp.sh] = t0:32
+                            t0 = mem64[stack + frame.dx]
+                            mem32[a2 + blit.BlitScaleOp.dx] = t0:32
+                            t0 = mem64[stack + frame.dy]
+                            mem32[a2 + blit.BlitScaleOp.dy] = t0:32
+                            t0 = mem64[stack + frame.dw]
+                            mem32[a2 + blit.BlitScaleOp.dw] = t0:32
+                            t0 = mem64[stack + frame.dh]
+                            mem32[a2 + blit.BlitScaleOp.dh] = t0:32
+                            a0 = mem64[stack + frame.surf]
+                            addr_stack @a1, frame.src_surf
+                            invoke blit.scale_nearest
+                            goto .ret
+                        end
+                    else
+                        if a3 ~= 0 then
+                            // Bilinear + premul -> delegate to blit.scale_bilinear
+                            addr_stack @a2, frame.op_buf
+                            t0 = 0
+                            mem32[a2 + blit.BlitScaleOp.sx] = t0:32
+                            mem32[a2 + blit.BlitScaleOp.sy] = t0:32
+                            t0 = mem64[stack + frame.src_w]
+                            mem32[a2 + blit.BlitScaleOp.sw] = t0:32
+                            t0 = mem64[stack + frame.src_h]
+                            mem32[a2 + blit.BlitScaleOp.sh] = t0:32
+                            t0 = mem64[stack + frame.dx]
+                            mem32[a2 + blit.BlitScaleOp.dx] = t0:32
+                            t0 = mem64[stack + frame.dy]
+                            mem32[a2 + blit.BlitScaleOp.dy] = t0:32
+                            t0 = mem64[stack + frame.dw]
+                            mem32[a2 + blit.BlitScaleOp.dw] = t0:32
+                            t0 = mem64[stack + frame.dh]
+                            mem32[a2 + blit.BlitScaleOp.dh] = t0:32
+                            a0 = mem64[stack + frame.surf]
+                            addr_stack @a1, frame.src_surf
+                            invoke blit.scale_bilinear
+                            goto .ret
+                        end
                     end
                 end
             end
@@ -2314,7 +2370,9 @@ blit_retina:
             end
 
             // Fast 1:1 opaque rounded-corner path with true 12-bit linear-light AA corners
-            // (eliminates sRGB dark fringe without adding overhead to interior rows or spans).
+            // (only when g_alpha == 255; eliminates sRGB dark fringe without overhead on interior spans).
+            t0 = mem64[stack + frame.g_alpha]
+            if t0 == 255 then
             t0 = mem64[stack + frame.src_w]
             t1 = mem64[stack + frame.dw]
             if t0 == t1 then
@@ -2465,6 +2523,7 @@ blit_retina:
                         goto .ret
                     end
                 end
+            end
             end
 
             // step_x = (src_w << 16) / dw, step_y = (src_h << 16) / dh
@@ -2758,8 +2817,24 @@ blit_retina:
                         c00 := a4
                     end
 
-                    // Composite c00 onto destination with saved corner coverage
+                    // Composite c00 onto destination with saved corner coverage * global alpha
                     a2 = mem64[stack + frame.sample]    // corner cov (1..255)
+                    t0 = mem64[stack + frame.g_alpha]   // global alpha (1..255)
+                    if t0 <u 255 then
+                        if a2 == 255 then
+                            a2 := t0
+                        else
+                            a2 *= t0
+                            a2 += 128
+                            t1 := a2
+                            t1 >>= 8
+                            a2 += t1
+                            a2 >>= 8
+                            if a2 == 0 then
+                                goto .next_x
+                            end
+                        end
+                    end
                     t0 = mem64[stack + frame.flags]
                     t0 &= BLIT_FLAG_PREMUL
                     if t0 == 0 then
@@ -2830,6 +2905,334 @@ blit_retina:
                     a0 += 1
                     mem64[stack + frame.px] = a0
                     a1 = mem64[stack + frame.x1]
+                end
+
+                t1 = mem64[stack + frame.py]
+                t1 += 1
+                mem64[stack + frame.py] = t1
+                t0 = mem64[stack + frame.y1]
+            end
+        .ret:
+        end
+        ret
+    end
+
+// crossfade_xrgb_rect(dst: *blit.BlitSurface, spec: *const CrossfadeRectSpec)
+// Clipped linear-light crossfade between two full-screen XRGB8888 buffers (0=prev, 255=next).
+// Uses color.linear_lut_ptrs directly in registers with zero per-pixel calls and skips identical pixels.
+crossfade_xrgb_rect:
+    do
+        let dst_in @ abi.arg0, spec_in @ abi.arg1
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, a4 @ abi.arg4, a5 @ abi.arg5
+        let res @ abi.ret0, res1 @ abi.ret1
+        let t0 @ abi.t0, t1 @ abi.t1
+
+        if dst_in == 0 then
+            ret
+        end
+        if spec_in == 0 then
+            ret
+        end
+
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(dst_pix: u64, prev_pix: u64, next_pix: u64, dst_str: u64, src_str: u64, x0: u64, w_px: u64, py: u64, y1: u64, alpha: u64), align 16
+            let dst_ptr @ abi.s0, prev_ptr @ abi.s1, next_ptr @ abi.s2
+            let s2l @ abi.s3, l2s @ abi.s4, rem_x @ abi.s5
+
+            t0 = mem64[dst_in + blit.BlitSurface.pixels]
+            if t0 == 0 then
+                goto .ret
+            end
+            mem64[stack + frame.dst_pix] = t0
+
+            t0:32 = mem32[dst_in + blit.BlitSurface.stride_px]
+            if t0 == 0 then
+                goto .ret
+            end
+            mem64[stack + frame.dst_str] = t0
+
+            t0 = mem64[spec_in + CrossfadeRectSpec.prev_pixels]
+            mem64[stack + frame.prev_pix] = t0
+            t0 = mem64[spec_in + CrossfadeRectSpec.next_pixels]
+            mem64[stack + frame.next_pix] = t0
+
+            t0:32 = mem32[spec_in + CrossfadeRectSpec.src_stride_px]
+            if t0 == 0 then
+                goto .ret
+            end
+            mem64[stack + frame.src_str] = t0
+
+            t0:32 = mem32[spec_in + CrossfadeRectSpec.alpha_u8]
+            mem64[stack + frame.alpha] = t0
+
+            // Load & validate rect dimensions (sign-extend i32)
+            a4:32 = mem32[spec_in + CrossfadeRectSpec.width]
+            a4 <<= 32
+            a4 >>>= 32
+            if a4 <=s 0 then
+                goto .ret
+            end
+
+            a5:32 = mem32[spec_in + CrossfadeRectSpec.height]
+            a5 <<= 32
+            a5 >>>= 32
+            if a5 <=s 0 then
+                goto .ret
+            end
+
+            a2:32 = mem32[spec_in + CrossfadeRectSpec.x]
+            a2 <<= 32
+            a2 >>>= 32
+
+            a3:32 = mem32[spec_in + CrossfadeRectSpec.y]
+            a3 <<= 32
+            a3 >>>= 32
+
+            // Clip X: [max(0, clip_x0, rx), min(width, clip_x1, rx + rw))
+            t0:32 = mem32[dst_in + blit.BlitSurface.clip_x0]
+            t0 <<= 32
+            t0 >>>= 32
+            if t0 <s 0 then
+                t0 = 0
+            end
+            if a2 >s t0 then
+                t0 := a2
+            end
+            mem64[stack + frame.x0] = t0
+
+            t1:32 = mem32[dst_in + blit.BlitSurface.clip_x1]
+            t1 <<= 32
+            t1 >>>= 32
+            rem_x:32 = mem32[dst_in + blit.BlitSurface.width]
+            if t1 >s rem_x then
+                t1 := rem_x
+            end
+            a2 += a4
+            if a2 <s t1 then
+                t1 := a2
+            end
+            if t0 >=s t1 then
+                goto .ret
+            end
+            t1 -= t0
+            mem64[stack + frame.w_px] = t1
+
+            // Clip Y: [max(0, clip_y0, ry), min(height, clip_y1, ry + rh))
+            t0:32 = mem32[dst_in + blit.BlitSurface.clip_y0]
+            t0 <<= 32
+            t0 >>>= 32
+            if t0 <s 0 then
+                t0 = 0
+            end
+            if a3 >s t0 then
+                t0 := a3
+            end
+            mem64[stack + frame.py] = t0
+
+            t1:32 = mem32[dst_in + blit.BlitSurface.clip_y1]
+            t1 <<= 32
+            t1 >>>= 32
+            rem_x:32 = mem32[dst_in + blit.BlitSurface.height]
+            if t1 >s rem_x then
+                t1 := rem_x
+            end
+            a3 += a5
+            if a3 <s t1 then
+                t1 := a3
+            end
+            if t0 >=s t1 then
+                goto .ret
+            end
+            mem64[stack + frame.y1] = t1
+
+            // Fast paths: alpha == 0 (copy prev) or alpha >= 255 (copy next)
+            t0 = mem64[stack + frame.alpha]
+            if t0 == 0 then
+                a2 = mem64[stack + frame.prev_pix]
+                if a2 == 0 then
+                    goto .ret
+                end
+                goto .copy_fast
+            end
+            if t0 >=u 255 then
+                a2 = mem64[stack + frame.next_pix]
+                if a2 == 0 then
+                    goto .ret
+                end
+                goto .copy_fast
+            end
+
+            // General path (1 <= alpha <= 254): require both prev and next buffers
+            t0 = mem64[stack + frame.prev_pix]
+            if t0 == 0 then
+                goto .ret
+            end
+            t0 = mem64[stack + frame.next_pix]
+            if t0 == 0 then
+                goto .ret
+            end
+
+            // Fetch 12-bit linear LUT pointers once (zero per-pixel calls)
+            invoke color.linear_lut_ptrs
+            s2l := res
+            l2s := res1
+
+            // t_u16 = (alpha << 8) | alpha (= alpha * 257), inv_t = 65535 - t_u16
+            t0 = mem64[stack + frame.alpha]
+            a4 := t0
+            a4 <<= 8
+            a4 |= t0
+            movi @a5, 65535
+            a5 -= a4
+            movi @a3, 0xFF000000
+
+            t1 = mem64[stack + frame.py]
+            t0 = mem64[stack + frame.y1]
+            while t1 <s t0 do
+                // Compute row start pointers once per row (preserving a3, a4, a5, s2l, l2s)
+                t0 = mem64[stack + frame.dst_str]
+                t0 *= t1
+                a0 = mem64[stack + frame.x0]
+                t0 += a0
+                t0 <<= 2
+                dst_ptr = mem64[stack + frame.dst_pix]
+                dst_ptr += t0
+
+                t0 = mem64[stack + frame.src_str]
+                t0 *= t1
+                t0 += a0
+                t0 <<= 2
+                prev_ptr = mem64[stack + frame.prev_pix]
+                prev_ptr += t0
+                next_ptr = mem64[stack + frame.next_pix]
+                next_ptr += t0
+
+                rem_x = mem64[stack + frame.w_px]
+                while rem_x ~= 0 do
+                    a0:32 = mem32[prev_ptr]
+                    a1:32 = mem32[next_ptr]
+                    a0 |= a3
+                    a1 |= a3
+                    if a0 == a1 then
+                        mem32[dst_ptr] = a0:32
+                    else
+                        a2 := a3
+
+                        // Blue channel (bits 0..7)
+                        t0 := a0
+                        t0 &= 0xFF
+                        t1 := a1
+                        t1 &= 0xFF
+                        t0 = mem16[s2l + t0 * 2]
+                        t1 = mem16[s2l + t1 * 2]
+                        t0 *= a5
+                        t1 *= a4
+                        t0 += t1
+                        movi @t1, 32768
+                        t0 += t1
+                        t1 := t0
+                        t1 >>= 16
+                        t0 += t1
+                        t0 >>= 16
+                        if t0 >u 4095 then
+                            t0 = 4095
+                        end
+                        t1 = mem8[l2s + t0]
+                        a2 |= t1
+
+                        // Green channel (bits 8..15)
+                        t0 := a0
+                        t0 >>= 8
+                        t0 &= 0xFF
+                        t1 := a1
+                        t1 >>= 8
+                        t1 &= 0xFF
+                        t0 = mem16[s2l + t0 * 2]
+                        t1 = mem16[s2l + t1 * 2]
+                        t0 *= a5
+                        t1 *= a4
+                        t0 += t1
+                        movi @t1, 32768
+                        t0 += t1
+                        t1 := t0
+                        t1 >>= 16
+                        t0 += t1
+                        t0 >>= 16
+                        if t0 >u 4095 then
+                            t0 = 4095
+                        end
+                        t1 = mem8[l2s + t0]
+                        t1 <<= 8
+                        a2 |= t1
+
+                        // Red channel (bits 16..23)
+                        t0 := a0
+                        t0 >>= 16
+                        t0 &= 0xFF
+                        t1 := a1
+                        t1 >>= 16
+                        t1 &= 0xFF
+                        t0 = mem16[s2l + t0 * 2]
+                        t1 = mem16[s2l + t1 * 2]
+                        t0 *= a5
+                        t1 *= a4
+                        t0 += t1
+                        movi @t1, 32768
+                        t0 += t1
+                        t1 := t0
+                        t1 >>= 16
+                        t0 += t1
+                        t0 >>= 16
+                        if t0 >u 4095 then
+                            t0 = 4095
+                        end
+                        t1 = mem8[l2s + t0]
+                        t1 <<= 16
+                        a2 |= t1
+
+                        mem32[dst_ptr] = a2:32
+                    end
+                    dst_ptr += 4
+                    prev_ptr += 4
+                    next_ptr += 4
+                    rem_x -= 1
+                end
+
+                t1 = mem64[stack + frame.py]
+                t1 += 1
+                mem64[stack + frame.py] = t1
+                t0 = mem64[stack + frame.y1]
+            end
+            goto .ret
+
+        .copy_fast:
+            // Fast copy from a2 (prev_pix or next_pix) into dst with opaque alpha
+            movi @a3, 0xFF000000
+            t1 = mem64[stack + frame.py]
+            t0 = mem64[stack + frame.y1]
+            while t1 <s t0 do
+                t0 = mem64[stack + frame.dst_str]
+                t0 *= t1
+                a0 = mem64[stack + frame.x0]
+                t0 += a0
+                t0 <<= 2
+                dst_ptr = mem64[stack + frame.dst_pix]
+                dst_ptr += t0
+
+                t0 = mem64[stack + frame.src_str]
+                t0 *= t1
+                t0 += a0
+                t0 <<= 2
+                prev_ptr := a2
+                prev_ptr += t0
+
+                rem_x = mem64[stack + frame.w_px]
+                while rem_x ~= 0 do
+                    a0:32 = mem32[prev_ptr]
+                    a0 |= a3
+                    mem32[dst_ptr] = a0:32
+                    prev_ptr += 4
+                    dst_ptr += 4
+                    rem_x -= 1
                 end
 
                 t1 = mem64[stack + frame.py]
