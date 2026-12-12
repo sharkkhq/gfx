@@ -100,7 +100,7 @@ contract draw_elevation_shadow_ex
     inputs    abi.arg0, abi.arg1
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
-    stack_max 576
+    stack_max 640
     stack_net 0
 end
 
@@ -111,7 +111,7 @@ contract draw_elevation_shadow
     inputs    abi.arg0, abi.arg1
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
-    stack_max 640
+    stack_max 704
     stack_net 0
 end
 
@@ -1015,8 +1015,8 @@ draw_elevation_shadow:
 draw_elevation_shadow_ex:
     do
         let surf_in @ abi.arg0, spec_in @ abi.arg1
-        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2
-        let res @ abi.ret0
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, a4 @ abi.arg4, a5 @ abi.arg5
+        let res @ abi.ret0, res1 @ abi.ret1
         let t0 @ abi.t0, t1 @ abi.t1
 
         if surf_in == 0 then
@@ -1026,7 +1026,7 @@ draw_elevation_shadow_ex:
             ret
         end
 
-        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(surf: u64, cy: u64, pixels: u64, stride: u64, bx: u64, sx: u64, by: u64, bw: u64, bh: u64, rad: u64, rad2: u64, max_d: u64, inv_max_d: u64, peak_a: u64, shadow_argb: u64, bx1: u64, sx1: u64, cy1: u64, iy0: u64, iy1: u64, skip_x0: u64, skip_x1: u64, skip_y0: u64, skip_y1: u64, x0: u64, rad2_sq: u64, cix0: u64, cix1: u64, ciy0: u64, y1: u64, py: u64, ciy1: u64, dst_ptr: u64, cqy: u64, row_s0: u64, row_s1: u64), align 16
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(surf: u64, cy: u64, pixels: u64, stride: u64, bx: u64, sx: u64, by: u64, bw: u64, bh: u64, rad: u64, rad2: u64, max_d: u64, inv_max_d: u64, peak_a: u64, shadow_argb: u64, bx1: u64, sx1: u64, cy1: u64, iy0: u64, iy1: u64, skip_x0: u64, skip_x1: u64, skip_y0: u64, skip_y1: u64, x0: u64, rad2_sq: u64, cix0: u64, cix1: u64, ciy0: u64, y1: u64, py: u64, ciy1: u64, dst_ptr: u64, cqy: u64, row_s0: u64, row_s1: u64, s2l: u64, l2s: u64, is_black: u64, ls_r: u64, ls_g: u64, ls_b: u64, mid_x0: u64, mid_x1: u64, row_band_ok: u64), align 16
             let px @ abi.s0, x1_r @ abi.s1, ix0_r @ abi.s2, ix1_r @ abi.s3, qy_r @ abi.s4, qx @ abi.s5
 
             mem64[stack + frame.surf] = surf_in
@@ -1265,6 +1265,62 @@ draw_elevation_shadow_ex:
                 goto .ret
             end
 
+            // Fetch shared linear-light LUT pointers ONCE before scanline loop
+            invoke color.linear_lut_ptrs
+            mem64[stack + frame.s2l] = res
+            mem64[stack + frame.l2s] = res1
+            a4 := res
+
+            a0 = mem64[stack + frame.shadow_argb]
+            movi @t0, 0x00FFFFFF
+            t1 := a0
+            t1 &= t0
+            if t1 == 0 then
+                t0 = 1
+                mem64[stack + frame.is_black] = t0
+                t0 = 0
+                mem64[stack + frame.ls_r] = t0
+                mem64[stack + frame.ls_g] = t0
+                mem64[stack + frame.ls_b] = t0
+            else
+                t0 = 0
+                mem64[stack + frame.is_black] = t0
+                t0 := a0
+                t0 >>= 16
+                t0 &= 0xFF
+                t0 = mem16[a4 + t0 * 2]
+                mem64[stack + frame.ls_r] = t0
+                t0 := a0
+                t0 >>= 8
+                t0 &= 0xFF
+                t0 = mem16[a4 + t0 * 2]
+                mem64[stack + frame.ls_g] = t0
+                t0 := a0
+                t0 &= 0xFF
+                t0 = mem16[a4 + t0 * 2]
+                mem64[stack + frame.ls_b] = t0
+            end
+
+            // Clipped horizontal straight-edge interior span [mid_x0, mid_x1) where qx == 0
+            t0 = mem64[stack + frame.sx]
+            t1 = mem64[stack + frame.rad]
+            t0 += t1
+            a0 = mem64[stack + frame.x0]
+            if a0 >s t0 then
+                t0 := a0
+            end
+            mem64[stack + frame.mid_x0] = t0
+
+            t0 = mem64[stack + frame.sx1]
+            t0 -= t1
+            if x1_r <s t0 then
+                t0 := x1_r
+            end
+            mem64[stack + frame.mid_x1] = t0
+
+            t1 = mem64[stack + frame.py]
+            t0 = mem64[stack + frame.y1]
+
             // Scanline loop
             while t1 <s t0 do
                 // Compute vertical shadow core distance qy & caster core distance cqy at pixel center py2 = 2*py + 1
@@ -1297,6 +1353,7 @@ draw_elevation_shadow_ex:
                 end
 
                 // Precompute O(1) horizontal unshifted caster interior skip span [row_s0, row_s1) for scanline py
+                a2 = 0
                 a0 = mem64[stack + frame.cy]
                 a1 = mem64[stack + frame.cy1]
                 if t1 >=s a0 then
@@ -1318,13 +1375,23 @@ draw_elevation_shadow_ex:
                     else
                         a0 := x1_r
                         a1 := x1_r
+                        a2 = 1
                     end
                 else
                     a0 := x1_r
                     a1 := x1_r
+                    a2 = 1
                 end
                 mem64[stack + frame.row_s0] = a0
                 mem64[stack + frame.row_s1] = a1
+                if a2 ~= 0 then
+                    a0 = mem64[stack + frame.mid_x0]
+                    a1 = mem64[stack + frame.mid_x1]
+                    if a0 >=s a1 then
+                        a2 = 0
+                    end
+                end
+                mem64[stack + frame.row_band_ok] = a2
 
                 // Base pixel pointer for (x0, py)
                 t0 = mem64[stack + frame.stride]
@@ -1337,6 +1404,157 @@ draw_elevation_shadow_ex:
                 mem64[stack + frame.dst_ptr] = a0
 
                 while px <s x1_r do
+                    // Fast horizontal straight-edge band (above/below caster, qx == 0 across [mid_x0, mid_x1))
+                    t0 = mem64[stack + frame.row_band_ok]
+                    if t0 ~= 0 then
+                        t1 = mem64[stack + frame.mid_x0]
+                        if px == t1 then
+                            // Compute row shadow alpha ONCE for dist_core = qy_r
+                            t0 := qy_r
+                            t1 = mem64[stack + frame.rad2]
+                            if t0 >u t1 then
+                                t0 -= t1
+                            else
+                                t0 = 0
+                            end
+                            t1 = mem64[stack + frame.max_d]
+                            if t1 == 0 then
+                                if t0 == 0 then
+                                    t0 = mem64[stack + frame.peak_a]
+                                else
+                                    t0 = 0
+                                end
+                            elseif t0 <u t1 then
+                                t1 -= t0
+                                a0 = mem64[stack + frame.inv_max_d]
+                                t1 *= a0
+                                movi @a0, 32768
+                                t1 += a0
+                                t1 >>= 16
+                                if t1 >u 255 then
+                                    t1 = 255
+                                end
+                                t0 := t1
+                                t0 *= t1
+                                t0 >>= 8
+                                t0 *= t1
+                                t0 >>= 8
+                                a0 := t0
+                                a0 *= t1
+                                a0 >>= 8
+                                t0 += a0
+                                t0 >>= 1
+                                a1 = mem64[stack + frame.peak_a]
+                                t0 *= a1
+                                t0 += 128
+                                t0 >>= 8
+                                if t0 >u 255 then
+                                    t0 = 255
+                                end
+                            else
+                                t0 = 0
+                            end
+
+                            qx = mem64[stack + frame.mid_x1]
+                            if t0 == 0 then
+                                // Entire straight-edge span has 0 shadow alpha: skip in O(1)
+                                a0 := qx
+                                a0 -= px
+                                a0 <<= 2
+                                a1 = mem64[stack + frame.dst_ptr]
+                                a1 += a0
+                                mem64[stack + frame.dst_ptr] = a1
+                                px := qx
+                                goto .check_x
+                            end
+
+                            a1 = mem64[stack + frame.is_black]
+                            if a1 ~= 0 then
+                                // Tight inline black-shadow darkening across [mid_x0, mid_x1)
+                                a4 = mem64[stack + frame.s2l]
+                                a5 = mem64[stack + frame.l2s]
+                                a3 = 255
+                                a3 -= t0                    // inv_a (0..254)
+                                a1 = mem64[stack + frame.dst_ptr]
+                                while px <s qx do
+                                    a0:32 = mem32[a1]
+                                    t0 := a0
+                                    t0 >>= 24
+                                    if t0 == 255 then
+                                        if a3 == 0 then
+                                            movi @t0, 0xFF000000
+                                            mem32[a1] = t0:32
+                                        else
+                                            // Inline linear-light darkening: B, G, R -> a2 (single store!)
+                                            // dst pixel in a0, inv_a in a3, s2l in a4, l2s in a5
+                                            movi @a2, 0xFF000000
+
+                                            t0 := a0
+                                            t0 &= 0xFF
+                                            t0 = mem16[a4 + t0 * 2]
+                                            t0 *= a3
+                                            t0 += 128
+                                            t1 := t0
+                                            t1 >>= 8
+                                            t0 += t1
+                                            t0 >>= 8
+                                            t0 = mem8[a5 + t0]
+                                            a2 |= t0
+
+                                            t0 := a0
+                                            t0 >>= 8
+                                            t0 &= 0xFF
+                                            t0 = mem16[a4 + t0 * 2]
+                                            t0 *= a3
+                                            t0 += 128
+                                            t1 := t0
+                                            t1 >>= 8
+                                            t0 += t1
+                                            t0 >>= 8
+                                            t0 = mem8[a5 + t0]
+                                            t0 <<= 8
+                                            a2 |= t0
+
+                                            t0 := a0
+                                            t0 >>= 16
+                                            t0 &= 0xFF
+                                            t0 = mem16[a4 + t0 * 2]
+                                            t0 *= a3
+                                            t0 += 128
+                                            t1 := t0
+                                            t1 >>= 8
+                                            t0 += t1
+                                            t0 >>= 8
+                                            t0 = mem8[a5 + t0]
+                                            t0 <<= 16
+                                            a2 |= t0
+                                            mem32[a1] = a2:32
+                                        end
+                                    else
+                                        // Rare translucent destination fallback
+                                        mem64[stack + frame.dst_ptr] = a1
+                                        a2 = 255
+                                        a2 -= a3
+                                        mem64[stack + frame.row_band_ok] = a3   // stash inv_a across call
+                                        a1 = mem64[stack + frame.shadow_argb]
+                                        invoke color.blend_linear_over
+                                        a1 = mem64[stack + frame.dst_ptr]
+                                        mem32[a1] = res:32
+                                        a3 = mem64[stack + frame.row_band_ok]
+                                        a4 = mem64[stack + frame.s2l]
+                                        a5 = mem64[stack + frame.l2s]
+                                    end
+                                    a1 += 4
+                                    px += 1
+                                end
+                                mem64[stack + frame.dst_ptr] = a1
+                                t0 = 0
+                                mem64[stack + frame.row_band_ok] = t0
+                                goto .check_x
+                            end
+                        end
+                    end
+
                     // O(1) interior skip check for this scanline
                     t0 = mem64[stack + frame.row_s0]
                     t1 = mem64[stack + frame.row_s1]
@@ -1482,11 +1700,130 @@ draw_elevation_shadow_ex:
                     if t0 ~= 0 then
                         a1 = mem64[stack + frame.dst_ptr]
                         a0:32 = mem32[a1]
-                        a1 = mem64[stack + frame.shadow_argb]
                         a2 := t0
-                        invoke color.blend_linear_over
-                        a1 = mem64[stack + frame.dst_ptr]
-                        mem32[a1] = res:32
+                        t1 := a0
+                        t1 >>= 24
+                        if t1 == 255 then
+                            if a2 == 255 then
+                                t0 = mem64[stack + frame.shadow_argb]
+                                mem32[a1] = t0:32
+                            else
+                                a4 = mem64[stack + frame.s2l]
+                                a5 = mem64[stack + frame.l2s]
+                                a3 = 255
+                                a3 -= a2                // inv_a
+                                movi @qx, 0xFF000000    // qx is dead after SDF; use as accumulator
+                                t0 = mem64[stack + frame.is_black]
+                                if t0 ~= 0 then
+                                    // Inline black-shadow linear-light darkening over opaque dst
+                                    t0 := a0
+                                    t0 &= 0xFF
+                                    t0 = mem16[a4 + t0 * 2]
+                                    t0 *= a3
+                                    t0 += 128
+                                    t1 := t0
+                                    t1 >>= 8
+                                    t0 += t1
+                                    t0 >>= 8
+                                    t0 = mem8[a5 + t0]
+                                    qx |= t0
+
+                                    t0 := a0
+                                    t0 >>= 8
+                                    t0 &= 0xFF
+                                    t0 = mem16[a4 + t0 * 2]
+                                    t0 *= a3
+                                    t0 += 128
+                                    t1 := t0
+                                    t1 >>= 8
+                                    t0 += t1
+                                    t0 >>= 8
+                                    t0 = mem8[a5 + t0]
+                                    t0 <<= 8
+                                    qx |= t0
+
+                                    t0 := a0
+                                    t0 >>= 16
+                                    t0 &= 0xFF
+                                    t0 = mem16[a4 + t0 * 2]
+                                    t0 *= a3
+                                    t0 += 128
+                                    t1 := t0
+                                    t1 >>= 8
+                                    t0 += t1
+                                    t0 >>= 8
+                                    t0 = mem8[a5 + t0]
+                                    t0 <<= 16
+                                    qx |= t0
+                                    mem32[a1] = qx:32
+                                else
+                                    // Inline colored-shadow / catch-light linear-light blend over opaque dst
+                                    t0 := a0
+                                    t0 &= 0xFF
+                                    t0 = mem16[a4 + t0 * 2]
+                                    t0 *= a3
+                                    t1 = mem64[stack + frame.ls_b]
+                                    t1 *= a2
+                                    t0 += t1
+                                    t0 += 128
+                                    t1 := t0
+                                    t1 >>= 8
+                                    t0 += t1
+                                    t0 >>= 8
+                                    if t0 >u 4095 then
+                                        t0 = 4095
+                                    end
+                                    t0 = mem8[a5 + t0]
+                                    qx |= t0
+
+                                    t0 := a0
+                                    t0 >>= 8
+                                    t0 &= 0xFF
+                                    t0 = mem16[a4 + t0 * 2]
+                                    t0 *= a3
+                                    t1 = mem64[stack + frame.ls_g]
+                                    t1 *= a2
+                                    t0 += t1
+                                    t0 += 128
+                                    t1 := t0
+                                    t1 >>= 8
+                                    t0 += t1
+                                    t0 >>= 8
+                                    if t0 >u 4095 then
+                                        t0 = 4095
+                                    end
+                                    t0 = mem8[a5 + t0]
+                                    t0 <<= 8
+                                    qx |= t0
+
+                                    t0 := a0
+                                    t0 >>= 16
+                                    t0 &= 0xFF
+                                    t0 = mem16[a4 + t0 * 2]
+                                    t0 *= a3
+                                    t1 = mem64[stack + frame.ls_r]
+                                    t1 *= a2
+                                    t0 += t1
+                                    t0 += 128
+                                    t1 := t0
+                                    t1 >>= 8
+                                    t0 += t1
+                                    t0 >>= 8
+                                    if t0 >u 4095 then
+                                        t0 = 4095
+                                    end
+                                    t0 = mem8[a5 + t0]
+                                    t0 <<= 16
+                                    qx |= t0
+                                    mem32[a1] = qx:32
+                                end
+                            end
+                        else
+                            a1 = mem64[stack + frame.shadow_argb]
+                            invoke color.blend_linear_over
+                            a1 = mem64[stack + frame.dst_ptr]
+                            mem32[a1] = res:32
+                        end
                     end
 
                     t1 = mem64[stack + frame.dst_ptr]

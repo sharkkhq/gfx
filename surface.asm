@@ -1017,25 +1017,29 @@ draw_bordered_box_ex:
                             else
                                 cur_px:32 = mem32[stack + frame.row_fill]
                             end
-                            while px <u x1_r do
-                                t0 = mem64[stack + frame.bx]
-                                t1 := px
-                                t1 -= t0
-                                a0:32 = mem32[stack + frame.left_b_end]
-                                a1:32 = mem32[stack + frame.right_b_start]
-                                a2 = 0
-                                if t1 <u a0 then
-                                    a2 = 1
-                                elseif t1 >=u a1 then
-                                    a2 = 1
-                                end
-                                if a2 ~= 0 then
-                                    a0:32 = mem32[stack + frame.border_is_opaque]
-                                    if a0 ~= 0 then
-                                        a1:32 = mem32[stack + frame.border_c]
-                                        t0 = mem64[stack + frame.dst_ptr]
+
+                            // Split row into [left border] [64-bit solid interior] [right border]
+                            // 1. Left border span: [px, min(x1_r, bx + left_b_end))
+                            a2 = mem64[stack + frame.bx]
+                            a0:32 = mem32[stack + frame.left_b_end]
+                            a2 += a0
+                            if a2 >s x1_r then
+                                a2 := x1_r
+                            end
+                            if px <s a2 then
+                                a0:32 = mem32[stack + frame.border_is_opaque]
+                                if a0 ~= 0 then
+                                    a1:32 = mem32[stack + frame.border_c]
+                                    t0 = mem64[stack + frame.dst_ptr]
+                                    while px <s a2 do
                                         mem32[t0] = a1:32
-                                    else
+                                        t0 += 4
+                                        px += 1
+                                    end
+                                    mem64[stack + frame.dst_ptr] = t0
+                                else
+                                    mem32[stack + frame.rx] = a2:32
+                                    while px <s a2 do
                                         t0 = mem64[stack + frame.dst_ptr]
                                         a0:32 = mem32[t0]
                                         a1:32 = mem32[stack + frame.border_c]
@@ -1043,30 +1047,115 @@ draw_bordered_box_ex:
                                         invoke color.blend_linear_over
                                         t0 = mem64[stack + frame.dst_ptr]
                                         mem32[t0] = res:32
+                                        t0 += 4
+                                        mem64[stack + frame.dst_ptr] = t0
+                                        px += 1
+                                        a2:32 = mem32[stack + frame.rx]
                                     end
-                                else
-                                    a3 := cur_px
-                                    a0:32 = mem32[stack + frame.out_h]
-                                    if a0 ~= 0 then
-                                        a1:32 = mem32[stack + frame.hi_left_col]
-                                        a2:32 = mem32[stack + frame.hi_left_end]
-                                        if t1 >=u a1 then
-                                            if t1 <u a2 then
-                                                a3:32 = mem32[stack + frame.row_hi_side_pre]
-                                            end
-                                        end
-                                        a1:32 = mem32[stack + frame.hi_right_col]
-                                        if t1 >=u a1 then
-                                            a3:32 = mem32[stack + frame.row_hi_side_pre]
-                                        end
-                                    end
-                                    t0 = mem64[stack + frame.dst_ptr]
-                                    mem32[t0] = a3:32
                                 end
+                            end
+
+                            // 2. Interior span: [px, min(x1_r, bx + right_b_start))
+                            a2 = mem64[stack + frame.bx]
+                            a0:32 = mem32[stack + frame.right_b_start]
+                            a2 += a0
+                            if a2 >s x1_r then
+                                a2 := x1_r
+                            end
+                            if px <s a2 then
+                                // Build 64-bit packed pixel pair once: fill64 = (cur_px << 32) | cur_px
+                                a1 := cur_px
+                                a1 <<= 32
+                                a1 |= cur_px
                                 t0 = mem64[stack + frame.dst_ptr]
-                                t0 += 4
+
+                                a0:32 = mem32[stack + frame.out_h]
+                                if a0 == 0 then
+                                    // Pure solid interior span: 64-bit qword fill (2 pixels/iter)
+                                    t1 := a2
+                                    t1 -= px
+                                    while t1 >=u 2 do
+                                        mem64[t0] = a1
+                                        t0 += 8
+                                        t1 -= 2
+                                    end
+                                    if t1 ~= 0 then
+                                        mem32[t0] = cur_px:32
+                                        t0 += 4
+                                    end
+                                    px := a2
+                                else
+                                    // Side-bevel interior: [left bevel] [64-bit center] [right bevel]
+                                    a3:32 = mem32[stack + frame.row_hi_side_pre]
+
+                                    t1 = mem64[stack + frame.bx]
+                                    a0:32 = mem32[stack + frame.hi_left_end]
+                                    t1 += a0
+                                    if t1 >s a2 then
+                                        t1 := a2
+                                    end
+                                    while px <s t1 do
+                                        mem32[t0] = a3:32
+                                        t0 += 4
+                                        px += 1
+                                    end
+
+                                    t1 = mem64[stack + frame.bx]
+                                    a0:32 = mem32[stack + frame.hi_right_col]
+                                    t1 += a0
+                                    if t1 >s a2 then
+                                        t1 := a2
+                                    end
+                                    if px <s t1 then
+                                        a0 := t1
+                                        a0 -= px
+                                        while a0 >=u 2 do
+                                            mem64[t0] = a1
+                                            t0 += 8
+                                            a0 -= 2
+                                        end
+                                        if a0 ~= 0 then
+                                            mem32[t0] = cur_px:32
+                                            t0 += 4
+                                        end
+                                        px := t1
+                                    end
+
+                                    while px <s a2 do
+                                        mem32[t0] = a3:32
+                                        t0 += 4
+                                        px += 1
+                                    end
+                                end
                                 mem64[stack + frame.dst_ptr] = t0
-                                px += 1
+                            end
+
+                            // 3. Right border span: [px, x1_r)
+                            if px <s x1_r then
+                                a0:32 = mem32[stack + frame.border_is_opaque]
+                                if a0 ~= 0 then
+                                    a1:32 = mem32[stack + frame.border_c]
+                                    t0 = mem64[stack + frame.dst_ptr]
+                                    while px <s x1_r do
+                                        mem32[t0] = a1:32
+                                        t0 += 4
+                                        px += 1
+                                    end
+                                    mem64[stack + frame.dst_ptr] = t0
+                                else
+                                    while px <s x1_r do
+                                        t0 = mem64[stack + frame.dst_ptr]
+                                        a0:32 = mem32[t0]
+                                        a1:32 = mem32[stack + frame.border_c]
+                                        a2 = 255
+                                        invoke color.blend_linear_over
+                                        t0 = mem64[stack + frame.dst_ptr]
+                                        mem32[t0] = res:32
+                                        t0 += 4
+                                        mem64[stack + frame.dst_ptr] = t0
+                                        px += 1
+                                    end
+                                end
                             end
                         else
                             // Translucent interior middle row: zero corner classification, direct border/interior
@@ -2067,8 +2156,8 @@ draw_line_segment:
 blit_retina:
     do
         let surf_in @ abi.arg0, spec_in @ abi.arg1
-        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, a4 @ abi.arg4
-        let res @ abi.ret0
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, a4 @ abi.arg4, a5 @ abi.arg5
+        let res @ abi.ret0, res1 @ abi.ret1
         let t0 @ abi.t0, t1 @ abi.t1
 
         if surf_in == 0 then
@@ -2419,18 +2508,25 @@ blit_retina:
                             c10 = mem64[stack + frame.src_pix]
                             c10 += a0
 
-                            // Middle row (rad <= ry < dh - rad): direct opaque copy, zero corner checks
+                            // Middle row (rad <= ry < dh - rad): 64-bit qword opaque copy, zero corner checks
                             a2 = mem64[stack + frame.v_max]
                             if t1 >=s fx then
                                 if t1 <s a2 then
-                                    movi @a3, 0xFF000000
-                                    while c01 <s c11 do
+                                    movi @a3, 0xFF000000FF000000
+                                    a2 := c11
+                                    a2 -= c01
+                                    while a2 >=u 2 do
+                                        a0 = mem64[c10]
+                                        a0 |= a3
+                                        mem64[c00] = a0
+                                        c10 += 8
+                                        c00 += 8
+                                        a2 -= 2
+                                    end
+                                    if a2 ~= 0 then
                                         a0:32 = mem32[c10]
                                         a0 |= a3
                                         mem32[c00] = a0:32
-                                        c10 += 4
-                                        c00 += 4
-                                        c01 += 1
                                     end
                                     goto .r11_next_y
                                 end
@@ -2524,6 +2620,344 @@ blit_retina:
                     end
                 end
             end
+            else
+                // Fast 1:1 global-alpha linear-light path (g_alpha in 1..254, src == dst dims, !PREMUL)
+                t0 = mem64[stack + frame.src_w]
+                t1 = mem64[stack + frame.dw]
+                if t0 == t1 then
+                    t0 = mem64[stack + frame.src_h]
+                    t1 = mem64[stack + frame.dh]
+                    if t0 == t1 then
+                        t0 = mem64[stack + frame.flags]
+                        t0 &= BLIT_FLAG_PREMUL
+                        if t0 == 0 then
+                            // Fetch linear-light LUT pointers ONCE into callee-saved fx=s2l, fy=l2s
+                            invoke color.linear_lut_ptrs
+                            fx := res
+                            fy := res1
+
+                            a0 = mem64[stack + frame.rad]
+                            t0 = mem64[stack + frame.dw]
+                            t0 -= a0
+                            mem64[stack + frame.u_max] = t0         // dw - rad
+                            t0 = mem64[stack + frame.dh]
+                            t0 -= a0
+                            mem64[stack + frame.v_max] = t0         // dh - rad
+                            c11 = mem64[stack + frame.x1]
+
+                            t1 = mem64[stack + frame.y0]
+                            mem64[stack + frame.py] = t1
+                            t0 = mem64[stack + frame.y1]
+                            while t1 <s t0 do
+                                // dst_ptr = dst_pix + (py * dst_str + x0) * 4
+                                a0 = mem64[stack + frame.dst_str]
+                                a0 *= t1
+                                c01 = mem64[stack + frame.x0]
+                                a0 += c01
+                                a0 <<= 2
+                                c00 = mem64[stack + frame.dst_pix]
+                                c00 += a0
+
+                                // ry = py - dy; src_ptr = src_pix + (ry * src_str + (x0 - dx)) * 4
+                                a1 = mem64[stack + frame.dy]
+                                t1 -= a1
+                                a0 = mem64[stack + frame.src_str]
+                                a0 *= t1
+                                a2 := c01
+                                a1 = mem64[stack + frame.dx]
+                                a2 -= a1
+                                a0 += a2
+                                a0 <<= 2
+                                c10 = mem64[stack + frame.src_pix]
+                                c10 += a0
+
+                                // Check if straight row (rad == 0 OR rad <= ry < dh - rad)
+                                a0 = mem64[stack + frame.rad]
+                                a1 = 0
+                                if a0 == 0 then
+                                    a1 = 1
+                                elseif t1 >=s a0 then
+                                    a2 = mem64[stack + frame.v_max]
+                                    if t1 <s a2 then
+                                        a1 = 1
+                                    end
+                                end
+
+                                if a1 ~= 0 then
+                                    // Tight straight-row inline 12-bit linear-light global-alpha blend
+                                    a2 = mem64[stack + frame.g_alpha]
+                                    a3 = 255
+                                    a3 -= a2
+                                    while c01 <s c11 do
+                                        a0:32 = mem32[c00]
+                                        a1:32 = mem32[c10]
+                                        t0 := a0
+                                        t0 >>= 24
+                                        if t0 == 255 then
+                                            movi @a4, 0xFF000000
+
+                                            // Blue
+                                            t0 := a1
+                                            t0 &= 0xFF
+                                            t1 := a0
+                                            t1 &= 0xFF
+                                            t0 = mem16[fx + t0 * 2]
+                                            t1 = mem16[fx + t1 * 2]
+                                            t0 *= a2
+                                            t1 *= a3
+                                            t0 += t1
+                                            t0 += 128
+                                            t1 := t0
+                                            t1 >>= 8
+                                            t0 += t1
+                                            t0 >>= 8
+                                            if t0 >u 4095 then
+                                                t0 = 4095
+                                            end
+                                            t1 = mem8[fy + t0]
+                                            a4 |= t1
+
+                                            // Green
+                                            t0 := a1
+                                            t0 >>= 8
+                                            t0 &= 0xFF
+                                            t1 := a0
+                                            t1 >>= 8
+                                            t1 &= 0xFF
+                                            t0 = mem16[fx + t0 * 2]
+                                            t1 = mem16[fx + t1 * 2]
+                                            t0 *= a2
+                                            t1 *= a3
+                                            t0 += t1
+                                            t0 += 128
+                                            t1 := t0
+                                            t1 >>= 8
+                                            t0 += t1
+                                            t0 >>= 8
+                                            if t0 >u 4095 then
+                                                t0 = 4095
+                                            end
+                                            t1 = mem8[fy + t0]
+                                            t1 <<= 8
+                                            a4 |= t1
+
+                                            // Red
+                                            t0 := a1
+                                            t0 >>= 16
+                                            t0 &= 0xFF
+                                            t1 := a0
+                                            t1 >>= 16
+                                            t1 &= 0xFF
+                                            t0 = mem16[fx + t0 * 2]
+                                            t1 = mem16[fx + t1 * 2]
+                                            t0 *= a2
+                                            t1 *= a3
+                                            t0 += t1
+                                            t0 += 128
+                                            t1 := t0
+                                            t1 >>= 8
+                                            t0 += t1
+                                            t0 >>= 8
+                                            if t0 >u 4095 then
+                                                t0 = 4095
+                                            end
+                                            t1 = mem8[fy + t0]
+                                            t1 <<= 16
+                                            a4 |= t1
+
+                                            mem32[c00] = a4:32
+                                        else
+                                            movi @t0, 0xFF000000
+                                            a1 |= t0
+                                            invoke color.blend_linear_over
+                                            mem32[c00] = res:32
+                                            a2 = mem64[stack + frame.g_alpha]
+                                            a3 = 255
+                                            a3 -= a2
+                                        end
+                                        c10 += 4
+                                        c00 += 4
+                                        c01 += 1
+                                    end
+                                else
+                                    // Corner row (rad > 0): ly stored in frame.sy_q16
+                                    if t1 <s a0 then
+                                        mem64[stack + frame.sy_q16] = t1
+                                    else
+                                        a1 = mem64[stack + frame.dh]
+                                        a1 -= 1
+                                        a1 -= t1
+                                        mem64[stack + frame.sy_q16] = a1
+                                    end
+
+                                    while c01 <s c11 do
+                                        a0 := c01
+                                        t0 = mem64[stack + frame.dx]
+                                        a0 -= t0                    // rx
+                                        a2 = mem64[stack + frame.rad]
+                                        if a0 <s a2 then
+                                            a1 = mem64[stack + frame.sy_q16]
+                                            a3 = 0
+                                            invoke _corner_hits16
+                                            if res == 0 then
+                                                goto .ga11_next_x
+                                            end
+                                            if res == 16 then
+                                                a2 = mem64[stack + frame.g_alpha]
+                                            else
+                                                a2 := res
+                                                a2 <<= 8
+                                                a2 -= res
+                                                a2 += 8
+                                                a2 >>= 4
+                                                t0 = mem64[stack + frame.g_alpha]
+                                                a2 *= t0
+                                                a2 += 128
+                                                t1 := a2
+                                                t1 >>= 8
+                                                a2 += t1
+                                                a2 >>= 8
+                                                if a2 == 0 then
+                                                    goto .ga11_next_x
+                                                end
+                                            end
+                                        else
+                                            t0 = mem64[stack + frame.u_max]
+                                            if a0 >=s t0 then
+                                                a1 = mem64[stack + frame.dw]
+                                                a1 -= 1
+                                                a1 -= a0
+                                                a0 := a1
+                                                a1 = mem64[stack + frame.sy_q16]
+                                                a3 = 0
+                                                invoke _corner_hits16
+                                                if res == 0 then
+                                                    goto .ga11_next_x
+                                                end
+                                                if res == 16 then
+                                                    a2 = mem64[stack + frame.g_alpha]
+                                                else
+                                                    a2 := res
+                                                    a2 <<= 8
+                                                    a2 -= res
+                                                    a2 += 8
+                                                    a2 >>= 4
+                                                    t0 = mem64[stack + frame.g_alpha]
+                                                    a2 *= t0
+                                                    a2 += 128
+                                                    t1 := a2
+                                                    t1 >>= 8
+                                                    a2 += t1
+                                                    a2 >>= 8
+                                                    if a2 == 0 then
+                                                        goto .ga11_next_x
+                                                    end
+                                                end
+                                            else
+                                                a2 = mem64[stack + frame.g_alpha]
+                                            end
+                                        end
+
+                                        // Blend with effective alpha a2 (1..254)
+                                        a0:32 = mem32[c00]
+                                        a1:32 = mem32[c10]
+                                        t0 := a0
+                                        t0 >>= 24
+                                        if t0 == 255 then
+                                            a3 = 255
+                                            a3 -= a2
+                                            movi @a4, 0xFF000000
+
+                                            t0 := a1
+                                            t0 &= 0xFF
+                                            t1 := a0
+                                            t1 &= 0xFF
+                                            t0 = mem16[fx + t0 * 2]
+                                            t1 = mem16[fx + t1 * 2]
+                                            t0 *= a2
+                                            t1 *= a3
+                                            t0 += t1
+                                            t0 += 128
+                                            t1 := t0
+                                            t1 >>= 8
+                                            t0 += t1
+                                            t0 >>= 8
+                                            if t0 >u 4095 then
+                                                t0 = 4095
+                                            end
+                                            t1 = mem8[fy + t0]
+                                            a4 |= t1
+
+                                            t0 := a1
+                                            t0 >>= 8
+                                            t0 &= 0xFF
+                                            t1 := a0
+                                            t1 >>= 8
+                                            t1 &= 0xFF
+                                            t0 = mem16[fx + t0 * 2]
+                                            t1 = mem16[fx + t1 * 2]
+                                            t0 *= a2
+                                            t1 *= a3
+                                            t0 += t1
+                                            t0 += 128
+                                            t1 := t0
+                                            t1 >>= 8
+                                            t0 += t1
+                                            t0 >>= 8
+                                            if t0 >u 4095 then
+                                                t0 = 4095
+                                            end
+                                            t1 = mem8[fy + t0]
+                                            t1 <<= 8
+                                            a4 |= t1
+
+                                            t0 := a1
+                                            t0 >>= 16
+                                            t0 &= 0xFF
+                                            t1 := a0
+                                            t1 >>= 16
+                                            t1 &= 0xFF
+                                            t0 = mem16[fx + t0 * 2]
+                                            t1 = mem16[fx + t1 * 2]
+                                            t0 *= a2
+                                            t1 *= a3
+                                            t0 += t1
+                                            t0 += 128
+                                            t1 := t0
+                                            t1 >>= 8
+                                            t0 += t1
+                                            t0 >>= 8
+                                            if t0 >u 4095 then
+                                                t0 = 4095
+                                            end
+                                            t1 = mem8[fy + t0]
+                                            t1 <<= 16
+                                            a4 |= t1
+
+                                            mem32[c00] = a4:32
+                                        else
+                                            movi @t0, 0xFF000000
+                                            a1 |= t0
+                                            invoke color.blend_linear_over
+                                            mem32[c00] = res:32
+                                        end
+
+                                    .ga11_next_x:
+                                        c10 += 4
+                                        c00 += 4
+                                        c01 += 1
+                                    end
+                                end
+
+                                t1 = mem64[stack + frame.py]
+                                t1 += 1
+                                mem64[stack + frame.py] = t1
+                                t0 = mem64[stack + frame.y1]
+                            end
+                            goto .ret
+                        end
+                    end
+                end
             end
 
             // step_x = (src_w << 16) / dw, step_y = (src_h << 16) / dh

@@ -5615,12 +5615,13 @@ _get_glyph_slot:
     end
 
 // _blit_glyph_linear(arg0=service, arg1=surf, arg2=gx, arg3=gy, arg4=slot, arg5=fg_argb)
-// Reuses color.to_linear12 / color.from_linear12 (and color.blend_linear_over for translucent dst).
+// Uses color.linear_lut_ptrs once at entry for zero-call inline 12-bit linear-light compositing
+// (with color.blend_linear_over fallback for translucent destination surfaces).
 _blit_glyph_linear:
     do
         let svc_in @ abi.arg0, surf_in @ abi.arg1, gx_in @ abi.arg2, gy_in @ abi.arg3, slot_in @ abi.arg4, fg_in @ abi.arg5
-        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2
-        let res @ abi.ret0
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, a4 @ abi.arg4, a5 @ abi.arg5
+        let res @ abi.ret0, res1 @ abi.ret1
         let t0 @ abi.t0, t1 @ abi.t1
 
         // Early checks: non-empty glyph, non-zero fg alpha, valid surface
@@ -5639,7 +5640,7 @@ _blit_glyph_linear:
             ret
         end
 
-        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(svc: u64, surf: u64, slot: u64, surf_pix: u64, fb_stride: u64, gx: u64, gy: u64, x0: u64, y0: u64, x1: u64, y1: u64, fg_a: u64, fg_opaque: u64, ls_r: u64, ls_g: u64, ls_b: u64, cc_row: u64, use_cc: u64, mask_base: u64, m_stride: u64, mode: u64, py: u64, mrow: u64, drow: u64, out_px: u64, cr: u64, cg: u64, cb: u64), align 16
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(svc: u64, surf: u64, slot: u64, surf_pix: u64, fb_stride: u64, gx: u64, gy: u64, x0: u64, y0: u64, x1: u64, y1: u64, fg_a: u64, fg_opaque: u64, ls_r: u64, ls_g: u64, ls_b: u64, cc_row: u64, use_cc: u64, mask_base: u64, m_stride: u64, mode: u64, py: u64, mrow: u64, drow: u64, s2l: u64, l2s: u64, cr: u64, cg: u64, cb: u64), align 16
             let px @ abi.s0, x1_r @ abi.s1, dp @ abi.s2, cov_r @ abi.s3, m_ptr @ abi.s4, d_ptr @ abi.s5
 
             mem64[stack + frame.svc] = svc_in
@@ -5760,25 +5761,30 @@ _blit_glyph_linear:
             t1 |= t0
             mem64[stack + frame.fg_opaque] = t1
 
-            // Linearize foreground R, G, B via color.to_linear12
+            // Fetch shared linear-light LUT pointers ONCE for the entire glyph blit
+            invoke color.linear_lut_ptrs
+            a4 := res
+            a5 := res1
+            mem64[stack + frame.s2l] = a4
+            mem64[stack + frame.l2s] = a5
+
+            // Linearize foreground R, G, B inline via s2l
             a0 := dp
             a0 >>= 16
             a0 &= 0xFF
-            invoke color.to_linear12
-            mem64[stack + frame.ls_r] = res
-            cov_r := res
+            cov_r = mem16[a4 + a0 * 2]
+            mem64[stack + frame.ls_r] = cov_r
 
             a0 := dp
             a0 >>= 8
             a0 &= 0xFF
-            invoke color.to_linear12
-            mem64[stack + frame.ls_g] = res
-            px := res
+            px = mem16[a4 + a0 * 2]
+            mem64[stack + frame.ls_g] = px
 
             a0 := dp
             a0 &= 0xFF
-            invoke color.to_linear12
-            mem64[stack + frame.ls_b] = res
+            a1 = mem16[a4 + a0 * 2]
+            mem64[stack + frame.ls_b] = a1
 
             // Select perceptual contrast compensation bucket from linear luminance
             // luma12 = (ls_r * 54 + ls_g * 183 + ls_b * 19) >> 8; bucket = min(7, luma12 >> 9)
@@ -5788,8 +5794,8 @@ _blit_glyph_linear:
             px *= t0
             cov_r += px
             t0 = 19
-            res *= t0
-            cov_r += res
+            a1 *= t0
+            cov_r += a1
             cov_r >>= 17            // (>> 8) >> 9
             if cov_r >u 7 then
                 cov_r = 7
@@ -5806,7 +5812,7 @@ _blit_glyph_linear:
 
             t1 = mem64[stack + frame.mode]
             if t1 == MODE_LCD_RGB then
-                // ---- 3x RGB LCD Subpixel AA Linear-Light Blitter ----
+                // ---- 3x RGB LCD Subpixel AA Linear-Light Blitter (a4=s2l, a5=l2s live throughout) ----
                 while t0 == t0 do
                     t0 = mem64[stack + frame.py]
                     t1 = mem64[stack + frame.y1]
@@ -5879,16 +5885,15 @@ _blit_glyph_linear:
                             mem64[stack + frame.cb] = a2
 
                             dp:32 = mem32[d_ptr + px * 4]
-                            movi @t0, 0xFF000000
-                            mem64[stack + frame.out_px] = t0
+                            movi @a3, 0xFF000000
 
-                            // Red channel
+                            // Red channel (inline LUT)
                             a0 := dp
                             a0 >>= 16
                             a0 &= 0xFF
-                            invoke color.to_linear12
+                            a0 = mem16[a4 + a0 * 2]
                             t0 = mem64[stack + frame.ls_r]
-                            t0 -= res
+                            t0 -= a0
                             t1 = mem64[stack + frame.cr]
                             a1 := t1
                             a1 >>= 7
@@ -5896,26 +5901,23 @@ _blit_glyph_linear:
                             t0 *= t1
                             t0 += 128
                             t0 >>>= 8
-                            res += t0
-                            if res <s 0 then
-                                res = 0
-                            elseif res >s 4095 then
-                                res = 4095
+                            a0 += t0
+                            if a0 <s 0 then
+                                a0 = 0
+                            elseif a0 >s 4095 then
+                                a0 = 4095
                             end
-                            a0 := res
-                            invoke color.from_linear12
-                            res <<= 16
-                            t0 = mem64[stack + frame.out_px]
-                            t0 |= res
-                            mem64[stack + frame.out_px] = t0
+                            a0 = mem8[a5 + a0]
+                            a0 <<= 16
+                            a3 |= a0
 
-                            // Green channel
+                            // Green channel (inline LUT)
                             a0 := dp
                             a0 >>= 8
                             a0 &= 0xFF
-                            invoke color.to_linear12
+                            a0 = mem16[a4 + a0 * 2]
                             t0 = mem64[stack + frame.ls_g]
-                            t0 -= res
+                            t0 -= a0
                             t1 = mem64[stack + frame.cg]
                             a1 := t1
                             a1 >>= 7
@@ -5923,25 +5925,22 @@ _blit_glyph_linear:
                             t0 *= t1
                             t0 += 128
                             t0 >>>= 8
-                            res += t0
-                            if res <s 0 then
-                                res = 0
-                            elseif res >s 4095 then
-                                res = 4095
+                            a0 += t0
+                            if a0 <s 0 then
+                                a0 = 0
+                            elseif a0 >s 4095 then
+                                a0 = 4095
                             end
-                            a0 := res
-                            invoke color.from_linear12
-                            res <<= 8
-                            t0 = mem64[stack + frame.out_px]
-                            t0 |= res
-                            mem64[stack + frame.out_px] = t0
+                            a0 = mem8[a5 + a0]
+                            a0 <<= 8
+                            a3 |= a0
 
-                            // Blue channel
+                            // Blue channel (inline LUT)
                             a0 := dp
                             a0 &= 0xFF
-                            invoke color.to_linear12
+                            a0 = mem16[a4 + a0 * 2]
                             t0 = mem64[stack + frame.ls_b]
-                            t0 -= res
+                            t0 -= a0
                             t1 = mem64[stack + frame.cb]
                             a1 := t1
                             a1 >>= 7
@@ -5949,17 +5948,15 @@ _blit_glyph_linear:
                             t0 *= t1
                             t0 += 128
                             t0 >>>= 8
-                            res += t0
-                            if res <s 0 then
-                                res = 0
-                            elseif res >s 4095 then
-                                res = 4095
+                            a0 += t0
+                            if a0 <s 0 then
+                                a0 = 0
+                            elseif a0 >s 4095 then
+                                a0 = 4095
                             end
-                            a0 := res
-                            invoke color.from_linear12
-                            t0 = mem64[stack + frame.out_px]
-                            t0 |= res
-                            mem32[d_ptr + px * 4] = t0:32
+                            a0 = mem8[a5 + a0]
+                            a3 |= a0
+                            mem32[d_ptr + px * 4] = a3:32
                         end
                         px += 1
                     end
@@ -5968,7 +5965,7 @@ _blit_glyph_linear:
                     mem64[stack + frame.py] = t0
                 end
             else
-                // ---- Grayscale AA Default Linear-Light Blitter ----
+                // ---- Grayscale AA Default Linear-Light Blitter (a4=s2l, a5=l2s live in hot loop) ----
                 while t0 == t0 do
                     t0 = mem64[stack + frame.py]
                     t1 = mem64[stack + frame.y1]
@@ -6027,84 +6024,77 @@ _blit_glyph_linear:
                                 a2 := cov_r
                                 invoke color.blend_linear_over
                                 mem32[d_ptr + px * 4] = res:32
+                                a4 = mem64[stack + frame.s2l]
+                                a5 = mem64[stack + frame.l2s]
                                 px += 1
                                 continue
                             end
 
-                            // Opaque destination fast path: a256 = cov + (cov >> 7)
+                            // Opaque destination fast path: a256 = cov + (cov >> 7), inline LUTs
                             t0 := cov_r
                             t0 >>= 7
                             cov_r += t0
 
-                            movi @t0, 0xFF000000
-                            mem64[stack + frame.out_px] = t0
+                            movi @a3, 0xFF000000
 
                             // Red channel
                             a0 := dp
                             a0 >>= 16
                             a0 &= 0xFF
-                            invoke color.to_linear12
+                            a0 = mem16[a4 + a0 * 2]
                             t0 = mem64[stack + frame.ls_r]
-                            t0 -= res
+                            t0 -= a0
                             t0 *= cov_r
                             t0 += 128
                             t0 >>>= 8
-                            res += t0
-                            if res <s 0 then
-                                res = 0
-                            elseif res >s 4095 then
-                                res = 4095
+                            a0 += t0
+                            if a0 <s 0 then
+                                a0 = 0
+                            elseif a0 >s 4095 then
+                                a0 = 4095
                             end
-                            a0 := res
-                            invoke color.from_linear12
-                            res <<= 16
-                            t0 = mem64[stack + frame.out_px]
-                            t0 |= res
-                            mem64[stack + frame.out_px] = t0
+                            a0 = mem8[a5 + a0]
+                            a0 <<= 16
+                            a3 |= a0
 
                             // Green channel
                             a0 := dp
                             a0 >>= 8
                             a0 &= 0xFF
-                            invoke color.to_linear12
+                            a0 = mem16[a4 + a0 * 2]
                             t0 = mem64[stack + frame.ls_g]
-                            t0 -= res
+                            t0 -= a0
                             t0 *= cov_r
                             t0 += 128
                             t0 >>>= 8
-                            res += t0
-                            if res <s 0 then
-                                res = 0
-                            elseif res >s 4095 then
-                                res = 4095
+                            a0 += t0
+                            if a0 <s 0 then
+                                a0 = 0
+                            elseif a0 >s 4095 then
+                                a0 = 4095
                             end
-                            a0 := res
-                            invoke color.from_linear12
-                            res <<= 8
-                            t0 = mem64[stack + frame.out_px]
-                            t0 |= res
-                            mem64[stack + frame.out_px] = t0
+                            a0 = mem8[a5 + a0]
+                            a0 <<= 8
+                            a3 |= a0
 
                             // Blue channel
                             a0 := dp
                             a0 &= 0xFF
-                            invoke color.to_linear12
+                            a0 = mem16[a4 + a0 * 2]
                             t0 = mem64[stack + frame.ls_b]
-                            t0 -= res
+                            t0 -= a0
                             t0 *= cov_r
                             t0 += 128
                             t0 >>>= 8
-                            res += t0
-                            if res <s 0 then
-                                res = 0
-                            elseif res >s 4095 then
-                                res = 4095
+                            a0 += t0
+                            if a0 <s 0 then
+                                a0 = 0
+                            elseif a0 >s 4095 then
+                                a0 = 4095
                             end
-                            a0 := res
-                            invoke color.from_linear12
-                            t0 = mem64[stack + frame.out_px]
-                            t0 |= res
-                            mem32[d_ptr + px * 4] = t0:32
+                            a0 = mem8[a5 + a0]
+                            a3 |= a0
+                            mem32[d_ptr + px * 4] = a3:32
                         end
                         px += 1
                     end
