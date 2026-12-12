@@ -103,6 +103,28 @@ contract scale_q16_min1
     stack_net 0
 end
 
+// text_scale_q16(scale_q16: u32, text_scale: u32) -> eff_scale_q16: u32
+// Applies system text scale preset (0=100%, 1=115%, >=2=130%) to Q16.16 display scale.
+// hydro: function text_scale_q16(scale_q16: u32, text_scale: u32): u32
+contract text_scale_q16
+    inputs    abi.arg0, abi.arg1
+    outputs   abi.ret0
+    clobbers  abi.arg0, abi.arg1, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 0
+    stack_net 0
+end
+
+// pt_to_ppem_q6(pt: u32, eff_scale_q16: u32) -> ppem_q6: u32
+// Converts logical point size + Q16.16 scale to Q26.6 ppem: ((pt * sc) + 512) >> 10.
+// hydro: function pt_to_ppem_q6(pt: u32, eff_scale_q16: u32): u32
+contract pt_to_ppem_q6
+    inputs    abi.arg0, abi.arg1
+    outputs   abi.ret0
+    clobbers  abi.arg0, abi.arg1, abi.t0, flags
+    stack_max 0
+    stack_net 0
+end
+
 // px_to_pt_q8(px: i32, scale_q16: u32) -> pt_q8: i32 (rounded Q24.8 points)
 // hydro: function px_to_pt_q8(px: i32, scale_q16: u32): i32
 contract px_to_pt_q8
@@ -490,6 +512,61 @@ scale_q16_min1:
             mag = 1
         end
         res := mag
+        ret
+    end
+
+// text_scale_q16(scale_q16: u32, text_scale: u32) -> eff_scale_q16: u32
+// Presets: 0 = 100%, 1 = 115%, >=2 = 130% (rounded half-up).
+text_scale_q16:
+    do
+        let sc @ abi.arg0, ts @ abi.arg1
+        let res @ abi.ret0
+        let mult @ abi.t0, den @ abi.t1
+
+        sc:32 := sc:32
+        ts:32 := ts:32
+        if sc == 0 then
+            movi @sc, SCALE_ONE
+        end
+        if ts == 0 then
+            res := sc
+            ret
+        elseif ts == 1 then
+            mult = 115
+        else
+            mult = 130
+        end
+
+        sc *= mult
+        sc += 50
+        den = 100
+        if_arch aarch64
+            udiv @res, @sc, @den
+        elseif_arch x86_64
+            mov @res, @sc
+            xor edx, edx
+            div @den
+        end
+        ret
+    end
+
+// pt_to_ppem_q6(pt: u32, eff_scale_q16: u32) -> ppem_q6: u32
+pt_to_ppem_q6:
+    do
+        let pt @ abi.arg0, sc @ abi.arg1
+        let res @ abi.ret0
+        let t0 @ abi.t0
+
+        pt:32 := pt:32
+        sc:32 := sc:32
+        if sc == 0 then
+            movi @sc, SCALE_ONE
+        end
+        t0 := pt
+        t0 *= sc
+        t0 += 512
+        t0 >>= 10
+        res := t0
         ret
     end
 
