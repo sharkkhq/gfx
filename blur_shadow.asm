@@ -89,7 +89,7 @@ contract blur_backdrop_linear
     inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
-    stack_max 256
+    stack_max 2304
     stack_net 0
 end
 
@@ -578,7 +578,7 @@ blur_backdrop_linear:
             rad_in = BLUR_MAX_RADIUS
         end
 
-        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pixels: u64, width: u64, height: u64, stride_b: u64, rad: u64, scratch: u64, outer: u64, last_idx: u64), align 16
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pixels: u64, width: u64, height: u64, stride_b: u64, rad: u64, scratch: u64, outer: u64, last_idx: u64, strip_base: u64, tile_w: u64, y_idx: u64, slot: u64, acc: u32[64], ring: u32[384]), align 16
             let acc_r @ abi.s0, acc_g @ abi.s1, acc_b @ abi.s2
             let recip_r @ abi.s3, half_r @ abi.s4, idx_r @ abi.s5
 
@@ -783,184 +783,495 @@ blur_backdrop_linear:
             end
 
             // ================================================================
-            // Pass 2: Vertical linear-light sliding-window blur (column by column)
+            // Pass 2: Vertical linear-light sliding-window blur
+            //   - rad <= 24: 16-column L1-cacheline strip-tiled with delayed ring buffer (zero scratch_row growth)
+            //   - rad > 24:  fallback 1-column loop using caller scratch_row
             // ================================================================
             t0 = mem64[stack + frame.height]
             t0 -= 1
             mem64[stack + frame.last_idx] = t0
 
-            t0 = 0
-            mem64[stack + frame.outer] = t0
-            t1 = mem64[stack + frame.width]
-            while t0 <u t1 do
-                a1 = mem64[stack + frame.pixels]
-                a0 := t0
-                a0 <<= 2
-                a1 += a0
-
-                // Seed window at y = 0: (rad + 1) copies of col[0] in 12-bit linear light
-                a2:32 = mem32[a1]
-                a3 = mem64[stack + frame.rad]
-                a3 += 1
-
-                a0 := a2
-                a0 &= 0xFF
-                acc_b = mem16[s2l_r + a0 * 2]
-                acc_b *= a3
-
-                a0 := a2
-                a0 >>= 8
-                a0 &= 0xFF
-                acc_g = mem16[s2l_r + a0 * 2]
-                acc_g *= a3
-
-                a0 := a2
-                a0 >>= 16
-                a0 &= 0xFF
-                acc_r = mem16[s2l_r + a0 * 2]
-                acc_r *= a3
-
-                // Add bottom side k = 1 .. rad (clamped to height - 1)
-                idx_r = 1
-                a3 = mem64[stack + frame.rad]
-                while idx_r <=u a3 do
-                    t0 := idx_r
-                    t1 = mem64[stack + frame.last_idx]
-                    if t0 >u t1 then
-                        t0 := t1
-                    end
-                    t1 = mem64[stack + frame.stride_b]
-                    t0 *= t1
-                    a2:32 = mem32[a1 + t0]
-                    a0 := a2
-                    a0 &= 0xFF
-                    t0 = mem16[s2l_r + a0 * 2]
-                    acc_b += t0
-                    a0 := a2
-                    a0 >>= 8
-                    a0 &= 0xFF
-                    t0 = mem16[s2l_r + a0 * 2]
-                    acc_g += t0
-                    a0 := a2
-                    a0 >>= 16
-                    a0 &= 0xFF
-                    t0 = mem16[s2l_r + a0 * 2]
-                    acc_r += t0
-                    idx_r += 1
-                end
-
-                // Slide y = 0 .. height - 1
-                idx_r = 0
-                a3 = mem64[stack + frame.height]
-                while idx_r <u a3 do
-                    movi @t1, 0xFF000000
-
-                    a0 := acc_b
-                    a0 *= recip_r
-                    a0 += half_r
-                    a0 >>= 32
-                    if a0 >u 4095 then
-                        a0 = 4095
-                    end
-                    t0 = mem8[l2s_r + a0]
-                    t1 |= t0
-
-                    a0 := acc_g
-                    a0 *= recip_r
-                    a0 += half_r
-                    a0 >>= 32
-                    if a0 >u 4095 then
-                        a0 = 4095
-                    end
-                    t0 = mem8[l2s_r + a0]
-                    t0 <<= 8
-                    t1 |= t0
-
-                    a0 := acc_r
-                    a0 *= recip_r
-                    a0 += half_r
-                    a0 >>= 32
-                    if a0 >u 4095 then
-                        a0 = 4095
-                    end
-                    t0 = mem8[l2s_r + a0]
-                    t0 <<= 16
-                    t1 |= t0
-
-                    a2 = mem64[stack + frame.scratch]
-                    mem32[a2 + idx_r * 4] = t1:32
-
-                    // Remove top sample max(0, y - rad)
-                    t0 = mem64[stack + frame.rad]
-                    if idx_r >u t0 then
-                        t1 := idx_r
-                        t1 -= t0
-                    else
-                        t1 = 0
-                    end
-                    t0 = mem64[stack + frame.stride_b]
-                    t1 *= t0
-                    a2:32 = mem32[a1 + t1]
-                    a0 := a2
-                    a0 &= 0xFF
-                    t0 = mem16[s2l_r + a0 * 2]
-                    acc_b -= t0
-                    a0 := a2
-                    a0 >>= 8
-                    a0 &= 0xFF
-                    t0 = mem16[s2l_r + a0 * 2]
-                    acc_g -= t0
-                    a0 := a2
-                    a0 >>= 16
-                    a0 &= 0xFF
-                    t0 = mem16[s2l_r + a0 * 2]
-                    acc_r -= t0
-
-                    // Add bottom sample min(last_idx, y + rad + 1)
-                    t0 = mem64[stack + frame.rad]
-                    t1 := idx_r
-                    t1 += t0
-                    t1 += 1
-                    t0 = mem64[stack + frame.last_idx]
-                    if t1 >u t0 then
-                        t1 := t0
-                    end
-                    t0 = mem64[stack + frame.stride_b]
-                    t1 *= t0
-                    a2:32 = mem32[a1 + t1]
-                    a0 := a2
-                    a0 &= 0xFF
-                    t0 = mem16[s2l_r + a0 * 2]
-                    acc_b += t0
-                    a0 := a2
-                    a0 >>= 8
-                    a0 &= 0xFF
-                    t0 = mem16[s2l_r + a0 * 2]
-                    acc_g += t0
-                    a0 := a2
-                    a0 >>= 16
-                    a0 &= 0xFF
-                    t0 = mem16[s2l_r + a0 * 2]
-                    acc_r += t0
-
-                    idx_r += 1
-                end
-
-                // Copy blurred column from scratch back into column x
-                idx_r = 0
-                a2 = mem64[stack + frame.scratch]
-                t1 = mem64[stack + frame.stride_b]
-                while idx_r <u a3 do
-                    t0:32 = mem32[a2 + idx_r * 4]
-                    mem32[a1] = t0:32
-                    a1 += t1
-                    idx_r += 1
-                end
-
-                t0 = mem64[stack + frame.outer]
-                t0 += 1
+            t0 = mem64[stack + frame.rad]
+            if t0 <=u 24 then
+                t0 = 0
                 mem64[stack + frame.outer] = t0
                 t1 = mem64[stack + frame.width]
+                while t0 <u t1 do
+                    // tile_w = min(16, width - strip_x)
+                    a3 := t1
+                    a3 -= t0
+                    if a3 >u 16 then
+                        a3 = 16
+                    end
+                    mem64[stack + frame.tile_w] = a3
+
+                    // strip_base = pixels + strip_x * 4
+                    a1 = mem64[stack + frame.pixels]
+                    a0 := t0
+                    a0 <<= 2
+                    a1 += a0
+                    mem64[stack + frame.strip_base] = a1
+
+                    // Seed acc[0..tile_w-1] ({b, g, r, _} per column) with (rad + 1) copies of row 0
+                    a2 = mem64[stack + frame.rad]
+                    a2 += 1
+                    addr_stack @acc_r, frame.acc
+                    idx_r = 0
+                    while idx_r <u a3 do
+                        t0:32 = mem32[a1 + idx_r * 4]
+
+                        a0 := t0
+                        a0 &= 0xFF
+                        t1 = mem16[s2l_r + a0 * 2]
+                        t1 *= a2
+                        mem32[acc_r] = t1:32
+
+                        a0 := t0
+                        a0 >>= 8
+                        a0 &= 0xFF
+                        t1 = mem16[s2l_r + a0 * 2]
+                        t1 *= a2
+                        mem32[acc_r + 4] = t1:32
+
+                        a0 := t0
+                        a0 >>= 16
+                        a0 &= 0xFF
+                        t1 = mem16[s2l_r + a0 * 2]
+                        t1 *= a2
+                        mem32[acc_r + 8] = t1:32
+
+                        acc_r += 16
+                        idx_r += 1
+                    end
+
+                    // Add bottom side k = 1 .. rad (clamped to height - 1)
+                    acc_g = 1
+                    t1 = mem64[stack + frame.rad]
+                    while acc_g <=u t1 do
+                        t0 := acc_g
+                        a0 = mem64[stack + frame.last_idx]
+                        if t0 >u a0 then
+                            t0 := a0
+                        end
+                        a0 = mem64[stack + frame.stride_b]
+                        t0 *= a0
+                        a1 = mem64[stack + frame.strip_base]
+                        a1 += t0
+
+                        addr_stack @acc_r, frame.acc
+                        idx_r = 0
+                        while idx_r <u a3 do
+                            a2:32 = mem32[a1 + idx_r * 4]
+
+                            a0 := a2
+                            a0 &= 0xFF
+                            t0 = mem16[s2l_r + a0 * 2]
+                            t1:32 = mem32[acc_r]
+                            t1 += t0
+                            mem32[acc_r] = t1:32
+
+                            a0 := a2
+                            a0 >>= 8
+                            a0 &= 0xFF
+                            t0 = mem16[s2l_r + a0 * 2]
+                            t1:32 = mem32[acc_r + 4]
+                            t1 += t0
+                            mem32[acc_r + 4] = t1:32
+
+                            a0 := a2
+                            a0 >>= 16
+                            a0 &= 0xFF
+                            t0 = mem16[s2l_r + a0 * 2]
+                            t1:32 = mem32[acc_r + 8]
+                            t1 += t0
+                            mem32[acc_r + 8] = t1:32
+
+                            acc_r += 16
+                            idx_r += 1
+                        end
+
+                        acc_g += 1
+                        t1 = mem64[stack + frame.rad]
+                    end
+
+                    // Slide y = 0 .. height - 1 down the 16-column strip with delayed ring buffer
+                    t0 = 0
+                    mem64[stack + frame.y_idx] = t0
+                    mem64[stack + frame.slot] = t0
+                    t1 = mem64[stack + frame.height]
+                    while t0 <u t1 do
+                        // top_row_ptr = strip_base + max(0, y - rad) * stride_b (also flush dst when y >= rad)
+                        a0 = mem64[stack + frame.rad]
+                        if t0 >u a0 then
+                            a1 := t0
+                            a1 -= a0
+                        else
+                            a1 = 0
+                        end
+                        a2 = mem64[stack + frame.stride_b]
+                        a1 *= a2
+                        acc_r = mem64[stack + frame.strip_base]
+                        acc_r += a1
+
+                        // bot_row_ptr = strip_base + min(last_idx, y + rad + 1) * stride_b
+                        a1 := t0
+                        a1 += a0
+                        a1 += 1
+                        t1 = mem64[stack + frame.last_idx]
+                        if a1 >u t1 then
+                            a1 := t1
+                        end
+                        a1 *= a2
+                        acc_g = mem64[stack + frame.strip_base]
+                        acc_g += a1
+
+                        // ring_slot_ptr = &ring[slot * 16]
+                        a1 = mem64[stack + frame.slot]
+                        a1 <<= 6
+                        addr_stack @acc_b, frame.ring
+                        acc_b += a1
+
+                        // Inner column loop c = 0 .. tile_w - 1
+                        a3 = mem64[stack + frame.tile_w]
+                        addr_stack @a1, frame.acc
+                        idx_r = 0
+                        while idx_r <u a3 do
+                            movi @t1, 0xFF000000
+
+                            // Encode B
+                            a0:32 = mem32[a1]
+                            a0 *= recip_r
+                            a0 += half_r
+                            a0 >>= 32
+                            if a0 >u 4095 then
+                                a0 = 4095
+                            end
+                            t0 = mem8[l2s_r + a0]
+                            t1 |= t0
+
+                            // Encode G
+                            a0:32 = mem32[a1 + 4]
+                            a0 *= recip_r
+                            a0 += half_r
+                            a0 >>= 32
+                            if a0 >u 4095 then
+                                a0 = 4095
+                            end
+                            t0 = mem8[l2s_r + a0]
+                            t0 <<= 8
+                            t1 |= t0
+
+                            // Encode R
+                            a0:32 = mem32[a1 + 8]
+                            a0 *= recip_r
+                            a0 += half_r
+                            a0 >>= 32
+                            if a0 >u 4095 then
+                                a0 = 4095
+                            end
+                            t0 = mem8[l2s_r + a0]
+                            t0 <<= 16
+                            t1 |= t0
+
+                            // Preserve out_px in a2 while updating acc from untouched top_row & bot_row
+                            a2 := t1
+
+                            // Subtract top_row[c]
+                            t1:32 = mem32[acc_r + idx_r * 4]
+                            a0 := t1
+                            a0 &= 0xFF
+                            t0 = mem16[s2l_r + a0 * 2]
+                            a0:32 = mem32[a1]
+                            a0 -= t0
+                            mem32[a1] = a0:32
+
+                            a0 := t1
+                            a0 >>= 8
+                            a0 &= 0xFF
+                            t0 = mem16[s2l_r + a0 * 2]
+                            a0:32 = mem32[a1 + 4]
+                            a0 -= t0
+                            mem32[a1 + 4] = a0:32
+
+                            a0 := t1
+                            a0 >>= 16
+                            a0 &= 0xFF
+                            t0 = mem16[s2l_r + a0 * 2]
+                            a0:32 = mem32[a1 + 8]
+                            a0 -= t0
+                            mem32[a1 + 8] = a0:32
+
+                            // Add bot_row[c]
+                            t1:32 = mem32[acc_g + idx_r * 4]
+                            a0 := t1
+                            a0 &= 0xFF
+                            t0 = mem16[s2l_r + a0 * 2]
+                            a0:32 = mem32[a1]
+                            a0 += t0
+                            mem32[a1] = a0:32
+
+                            a0 := t1
+                            a0 >>= 8
+                            a0 &= 0xFF
+                            t0 = mem16[s2l_r + a0 * 2]
+                            a0:32 = mem32[a1 + 4]
+                            a0 += t0
+                            mem32[a1 + 4] = a0:32
+
+                            a0 := t1
+                            a0 >>= 16
+                            a0 &= 0xFF
+                            t0 = mem16[s2l_r + a0 * 2]
+                            a0:32 = mem32[a1 + 8]
+                            a0 += t0
+                            mem32[a1 + 8] = a0:32
+
+                            // Once y >= rad, top_row_ptr == pixels[y - rad] is no longer needed: flush delayed ring slot
+                            t0 = mem64[stack + frame.y_idx]
+                            t1 = mem64[stack + frame.rad]
+                            if t0 >=u t1 then
+                                a0:32 = mem32[acc_b + idx_r * 4]
+                                mem32[acc_r + idx_r * 4] = a0:32
+                            end
+                            mem32[acc_b + idx_r * 4] = a2:32
+
+                            a1 += 16
+                            idx_r += 1
+                        end
+
+                        // Advance slot = (slot + 1) % rad
+                        a0 = mem64[stack + frame.slot]
+                        a0 += 1
+                        a1 = mem64[stack + frame.rad]
+                        if a0 == a1 then
+                            a0 = 0
+                        end
+                        mem64[stack + frame.slot] = a0
+
+                        t0 = mem64[stack + frame.y_idx]
+                        t0 += 1
+                        mem64[stack + frame.y_idx] = t0
+                        t1 = mem64[stack + frame.height]
+                    end
+
+                    // Flush remaining min(rad, height) tail rows from ring into pixels
+                    a0 = mem64[stack + frame.height]
+                    a1 = mem64[stack + frame.rad]
+                    if a0 <=u a1 then
+                        t0 = 0
+                        a2 = 0
+                    else
+                        t0 := a0
+                        t0 -= a1
+                        a2 = mem64[stack + frame.slot]
+                    end
+                    a3 = mem64[stack + frame.tile_w]
+                    while t0 <u a0 do
+                        // dst_row = strip_base + flush_y * stride_b
+                        t1 = mem64[stack + frame.stride_b]
+                        t1 *= t0
+                        acc_r = mem64[stack + frame.strip_base]
+                        acc_r += t1
+
+                        // ring_slot_ptr = &ring[flush_slot * 16]
+                        t1 := a2
+                        t1 <<= 6
+                        addr_stack @acc_b, frame.ring
+                        acc_b += t1
+
+                        idx_r = 0
+                        while idx_r <u a3 do
+                            t1:32 = mem32[acc_b + idx_r * 4]
+                            mem32[acc_r + idx_r * 4] = t1:32
+                            idx_r += 1
+                        end
+
+                        a2 += 1
+                        if a2 == a1 then
+                            a2 = 0
+                        end
+                        t0 += 1
+                    end
+
+                    t0 = mem64[stack + frame.outer]
+                    t0 += 16
+                    mem64[stack + frame.outer] = t0
+                    t1 = mem64[stack + frame.width]
+                end
+            else
+                t0 = 0
+                mem64[stack + frame.outer] = t0
+                t1 = mem64[stack + frame.width]
+                while t0 <u t1 do
+                    a1 = mem64[stack + frame.pixels]
+                    a0 := t0
+                    a0 <<= 2
+                    a1 += a0
+
+                    // Seed window at y = 0: (rad + 1) copies of col[0] in 12-bit linear light
+                    a2:32 = mem32[a1]
+                    a3 = mem64[stack + frame.rad]
+                    a3 += 1
+
+                    a0 := a2
+                    a0 &= 0xFF
+                    acc_b = mem16[s2l_r + a0 * 2]
+                    acc_b *= a3
+
+                    a0 := a2
+                    a0 >>= 8
+                    a0 &= 0xFF
+                    acc_g = mem16[s2l_r + a0 * 2]
+                    acc_g *= a3
+
+                    a0 := a2
+                    a0 >>= 16
+                    a0 &= 0xFF
+                    acc_r = mem16[s2l_r + a0 * 2]
+                    acc_r *= a3
+
+                    // Add bottom side k = 1 .. rad (clamped to height - 1)
+                    idx_r = 1
+                    a3 = mem64[stack + frame.rad]
+                    while idx_r <=u a3 do
+                        t0 := idx_r
+                        t1 = mem64[stack + frame.last_idx]
+                        if t0 >u t1 then
+                            t0 := t1
+                        end
+                        t1 = mem64[stack + frame.stride_b]
+                        t0 *= t1
+                        a2:32 = mem32[a1 + t0]
+                        a0 := a2
+                        a0 &= 0xFF
+                        t0 = mem16[s2l_r + a0 * 2]
+                        acc_b += t0
+                        a0 := a2
+                        a0 >>= 8
+                        a0 &= 0xFF
+                        t0 = mem16[s2l_r + a0 * 2]
+                        acc_g += t0
+                        a0 := a2
+                        a0 >>= 16
+                        a0 &= 0xFF
+                        t0 = mem16[s2l_r + a0 * 2]
+                        acc_r += t0
+                        idx_r += 1
+                    end
+
+                    // Slide y = 0 .. height - 1
+                    idx_r = 0
+                    a3 = mem64[stack + frame.height]
+                    while idx_r <u a3 do
+                        movi @t1, 0xFF000000
+
+                        a0 := acc_b
+                        a0 *= recip_r
+                        a0 += half_r
+                        a0 >>= 32
+                        if a0 >u 4095 then
+                            a0 = 4095
+                        end
+                        t0 = mem8[l2s_r + a0]
+                        t1 |= t0
+
+                        a0 := acc_g
+                        a0 *= recip_r
+                        a0 += half_r
+                        a0 >>= 32
+                        if a0 >u 4095 then
+                            a0 = 4095
+                        end
+                        t0 = mem8[l2s_r + a0]
+                        t0 <<= 8
+                        t1 |= t0
+
+                        a0 := acc_r
+                        a0 *= recip_r
+                        a0 += half_r
+                        a0 >>= 32
+                        if a0 >u 4095 then
+                            a0 = 4095
+                        end
+                        t0 = mem8[l2s_r + a0]
+                        t0 <<= 16
+                        t1 |= t0
+
+                        a2 = mem64[stack + frame.scratch]
+                        mem32[a2 + idx_r * 4] = t1:32
+
+                        // Remove top sample max(0, y - rad)
+                        t0 = mem64[stack + frame.rad]
+                        if idx_r >u t0 then
+                            t1 := idx_r
+                            t1 -= t0
+                        else
+                            t1 = 0
+                        end
+                        t0 = mem64[stack + frame.stride_b]
+                        t1 *= t0
+                        a2:32 = mem32[a1 + t1]
+                        a0 := a2
+                        a0 &= 0xFF
+                        t0 = mem16[s2l_r + a0 * 2]
+                        acc_b -= t0
+                        a0 := a2
+                        a0 >>= 8
+                        a0 &= 0xFF
+                        t0 = mem16[s2l_r + a0 * 2]
+                        acc_g -= t0
+                        a0 := a2
+                        a0 >>= 16
+                        a0 &= 0xFF
+                        t0 = mem16[s2l_r + a0 * 2]
+                        acc_r -= t0
+
+                        // Add bottom sample min(last_idx, y + rad + 1)
+                        t0 = mem64[stack + frame.rad]
+                        t1 := idx_r
+                        t1 += t0
+                        t1 += 1
+                        t0 = mem64[stack + frame.last_idx]
+                        if t1 >u t0 then
+                            t1 := t0
+                        end
+                        t0 = mem64[stack + frame.stride_b]
+                        t1 *= t0
+                        a2:32 = mem32[a1 + t1]
+                        a0 := a2
+                        a0 &= 0xFF
+                        t0 = mem16[s2l_r + a0 * 2]
+                        acc_b += t0
+                        a0 := a2
+                        a0 >>= 8
+                        a0 &= 0xFF
+                        t0 = mem16[s2l_r + a0 * 2]
+                        acc_g += t0
+                        a0 := a2
+                        a0 >>= 16
+                        a0 &= 0xFF
+                        t0 = mem16[s2l_r + a0 * 2]
+                        acc_r += t0
+
+                        idx_r += 1
+                    end
+
+                    // Copy blurred column from scratch back into column x
+                    idx_r = 0
+                    a2 = mem64[stack + frame.scratch]
+                    t1 = mem64[stack + frame.stride_b]
+                    while idx_r <u a3 do
+                        t0:32 = mem32[a2 + idx_r * 4]
+                        mem32[a1] = t0:32
+                        a1 += t1
+                        idx_r += 1
+                    end
+
+                    t0 = mem64[stack + frame.outer]
+                    t0 += 1
+                    mem64[stack + frame.outer] = t0
+                    t1 = mem64[stack + frame.width]
+                end
             end
         end
         ret
