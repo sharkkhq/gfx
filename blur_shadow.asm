@@ -65,6 +65,23 @@ assert ShadowSpecEx.alpha         == 28
 assert ShadowSpecEx.offset_x      == 32
 assert ShadowSpecEx.color_rgb     == 36
 
+// Re-entrant band blur descriptor for single-core and multi-core 2-pass linear blur (24 bytes, align 8)
+struct BlurBandSpec, layout=c
+    pixels:        u64      // +0   base pixel buffer pointer (*u32)
+    width:         u32      // +8   image width in pixels
+    height:        u32      // +12  image height in pixels
+    stride_px:     u32      // +16  row stride in pixels (>= width)
+    radius:        u32      // +20  box blur radius (1..BLUR_MAX_RADIUS)
+end
+
+assert BlurBandSpec.SIZE      == 24
+assert BlurBandSpec.ALIGN     == 8
+assert BlurBandSpec.pixels    == 0
+assert BlurBandSpec.width     == 8
+assert BlurBandSpec.height    == 12
+assert BlurBandSpec.stride_px == 16
+assert BlurBandSpec.radius    == 20
+
 // ============================================================================
 // Machine-Checked Routine Contracts
 // ============================================================================
@@ -78,6 +95,29 @@ contract blur_box_separable
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
     stack_max 256
+    stack_net 0
+end
+
+// blur_backdrop_linear_horiz_band(spec: *const BlurBandSpec, y0: u32, y1: u32, scratch_row: *u32)
+// 100% re-entrant Pass 1 (horizontal linear-light blur) over rows [y0 .. min(y1, height)).
+// hydro: function blur_backdrop_linear_horiz_band(spec: *const BlurBandSpec, y0: u32, y1: u32, scratch_row: *u32)
+contract blur_backdrop_linear_horiz_band
+    inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3
+    outputs   none
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 256
+    stack_net 0
+end
+
+// blur_backdrop_linear_vert_band(spec: *const BlurBandSpec, x0: u32, x1: u32, scratch_row: *u32)
+// 100% re-entrant Pass 2 (vertical linear-light blur) over columns [x0 .. min(x1, width)).
+// Callers dispatching in parallel should align x0/x1 to 16-column (64-byte) L1 cacheline tiles.
+// hydro: function blur_backdrop_linear_vert_band(spec: *const BlurBandSpec, x0: u32, x1: u32, scratch_row: *u32)
+contract blur_backdrop_linear_vert_band
+    inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3
+    outputs   none
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 2176
     stack_net 0
 end
 
@@ -541,58 +581,75 @@ blur_box_separable:
         ret
     end
 
-// blur_backdrop_linear(arg0=pixels, arg1=width, arg2=height, arg3=stride_px, arg4=radius, arg5=scratch_row)
-// True 12-bit linear-light separable sliding-window box blur for opaque sRGB backdrop surfaces.
-blur_backdrop_linear:
+// blur_backdrop_linear_horiz_band(arg0=spec:*BlurBandSpec, arg1=y0, arg2=y1, arg3=scratch_row)
+// 100% re-entrant Pass 1: horizontal 12-bit linear-light sliding-window blur over rows [y0 .. min(y1, height)).
+blur_backdrop_linear_horiz_band:
     do
-        let pix_in @ abi.arg0, w_in @ abi.arg1, h_in @ abi.arg2
-        let str_in @ abi.arg3, rad_in @ abi.arg4, scr_in @ abi.arg5
+        let spec_in @ abi.arg0, y0_in @ abi.arg1, y1_in @ abi.arg2, scr_in @ abi.arg3
         let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3
         let s2l_r @ abi.arg4, l2s_r @ abi.arg5
         let res @ abi.ret0, res1 @ abi.ret1
         let t0 @ abi.t0, t1 @ abi.t1
 
-        if pix_in == 0 then
+        if spec_in == 0 then
             ret
         end
         if scr_in == 0 then
             ret
         end
-        w_in:32   := w_in:32
-        h_in:32   := h_in:32
-        str_in:32 := str_in:32
-        rad_in:32 := rad_in:32
-        if w_in == 0 then
+        y0_in:32 := y0_in:32
+        y1_in:32 := y1_in:32
+        t0 = mem64[spec_in + BlurBandSpec.pixels]
+        if t0 == 0 then
             ret
         end
-        if h_in == 0 then
+        t0:32 = mem32[spec_in + BlurBandSpec.width]
+        if t0 == 0 then
             ret
         end
-        if str_in <u w_in then
+        t1:32 = mem32[spec_in + BlurBandSpec.stride_px]
+        if t1 <u t0 then
             ret
         end
-        if rad_in == 0 then
+        t0:32 = mem32[spec_in + BlurBandSpec.height]
+        if t0 == 0 then
             ret
         end
-        if rad_in >u BLUR_MAX_RADIUS then
-            rad_in = BLUR_MAX_RADIUS
+        if y1_in >u t0 then
+            y1_in := t0
+        end
+        if y0_in >=u y1_in then
+            ret
+        end
+        t0:32 = mem32[spec_in + BlurBandSpec.radius]
+        if t0 == 0 then
+            ret
         end
 
-        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pixels: u64, width: u64, height: u64, stride_b: u64, rad: u64, scratch: u64, outer: u64, last_idx: u64, strip_base: u64, tile_w: u64, y_idx: u64, slot: u64, acc: u32[64], ring: u32[384]), align 16
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pixels: u64, width: u64, stride_b: u64, rad: u64, scratch: u64, outer: u64, y_end: u64, last_idx: u64), align 16
             let acc_r @ abi.s0, acc_g @ abi.s1, acc_b @ abi.s2
             let recip_r @ abi.s3, half_r @ abi.s4, idx_r @ abi.s5
 
-            mem64[stack + frame.pixels] = pix_in
-            mem64[stack + frame.width] = w_in
-            mem64[stack + frame.height] = h_in
-            t0 := str_in
+            t0 = mem64[spec_in + BlurBandSpec.pixels]
+            mem64[stack + frame.pixels] = t0
+            t0:32 = mem32[spec_in + BlurBandSpec.width]
+            mem64[stack + frame.width] = t0
+            t0 -= 1
+            mem64[stack + frame.last_idx] = t0
+            t0:32 = mem32[spec_in + BlurBandSpec.stride_px]
             t0 <<= 2
             mem64[stack + frame.stride_b] = t0
-            mem64[stack + frame.rad] = rad_in
+            t0:32 = mem32[spec_in + BlurBandSpec.radius]
+            if t0 >u BLUR_MAX_RADIUS then
+                t0 = BLUR_MAX_RADIUS
+            end
+            mem64[stack + frame.rad] = t0
             mem64[stack + frame.scratch] = scr_in
+            mem64[stack + frame.outer] = y0_in
+            mem64[stack + frame.y_end] = y1_in
 
             // recip = ((1 << 32) + (k >> 1)) / k where k = 2 * rad + 1
-            a1 := rad_in
+            a1 := t0
             a1 <<= 1
             a1 += 1
             movi @a0, 4294967296
@@ -603,21 +660,13 @@ blur_backdrop_linear:
             recip_r := res
             movi @half_r, 2147483648
 
-            // Fetch 12-bit linear LUT base pointers once (kept live in s2l_r/l2s_r across both passes)
+            // Fetch 12-bit linear LUT base pointers once (kept live in s2l_r/l2s_r across the band)
             invoke color.linear_lut_ptrs
             s2l_r := res
             l2s_r := res1
 
-            // ================================================================
-            // Pass 1: Horizontal linear-light sliding-window blur (row by row)
-            // ================================================================
-            t0 = mem64[stack + frame.width]
-            t0 -= 1
-            mem64[stack + frame.last_idx] = t0
-
-            t0 = 0
-            mem64[stack + frame.outer] = t0
-            t1 = mem64[stack + frame.height]
+            t0 = mem64[stack + frame.outer]
+            t1 = mem64[stack + frame.y_end]
             while t0 <u t1 do
                 a1 = mem64[stack + frame.stride_b]
                 a1 *= t0
@@ -779,25 +828,105 @@ blur_backdrop_linear:
                 t0 = mem64[stack + frame.outer]
                 t0 += 1
                 mem64[stack + frame.outer] = t0
-                t1 = mem64[stack + frame.height]
+                t1 = mem64[stack + frame.y_end]
             end
+        end
+        ret
+    end
 
-            // ================================================================
-            // Pass 2: Vertical linear-light sliding-window blur
-            //   - rad <= 24: 16-column L1-cacheline strip-tiled with delayed ring buffer (zero scratch_row growth)
-            //   - rad > 24:  fallback 1-column loop using caller scratch_row
-            // ================================================================
-            t0 = mem64[stack + frame.height]
+// blur_backdrop_linear_vert_band(arg0=spec:*BlurBandSpec, arg1=x0, arg2=x1, arg3=scratch_row)
+// 100% re-entrant Pass 2: vertical 12-bit linear-light sliding-window blur over columns [x0 .. min(x1, width)).
+// Both the 16-column tiled loop (rad <= 24) and the fallback loop (rad > 24) are strictly bounded by x1_clamped.
+blur_backdrop_linear_vert_band:
+    do
+        let spec_in @ abi.arg0, x0_in @ abi.arg1, x1_in @ abi.arg2, scr_in @ abi.arg3
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3
+        let s2l_r @ abi.arg4, l2s_r @ abi.arg5
+        let res @ abi.ret0, res1 @ abi.ret1
+        let t0 @ abi.t0, t1 @ abi.t1
+
+        if spec_in == 0 then
+            ret
+        end
+        if scr_in == 0 then
+            ret
+        end
+        x0_in:32 := x0_in:32
+        x1_in:32 := x1_in:32
+        t0 = mem64[spec_in + BlurBandSpec.pixels]
+        if t0 == 0 then
+            ret
+        end
+        t0:32 = mem32[spec_in + BlurBandSpec.width]
+        if t0 == 0 then
+            ret
+        end
+        t1:32 = mem32[spec_in + BlurBandSpec.stride_px]
+        if t1 <u t0 then
+            ret
+        end
+        if x1_in >u t0 then
+            x1_in := t0
+        end
+        if x0_in >=u x1_in then
+            ret
+        end
+        t0:32 = mem32[spec_in + BlurBandSpec.height]
+        if t0 == 0 then
+            ret
+        end
+        t0:32 = mem32[spec_in + BlurBandSpec.radius]
+        if t0 == 0 then
+            ret
+        end
+
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pixels: u64, height: u64, stride_b: u64, rad: u64, scratch: u64, outer: u64, x_end: u64, last_idx: u64, strip_base: u64, tile_w: u64, y_idx: u64, slot: u64, acc: u32[64], ring: u32[384]), align 16
+            let acc_r @ abi.s0, acc_g @ abi.s1, acc_b @ abi.s2
+            let recip_r @ abi.s3, half_r @ abi.s4, idx_r @ abi.s5
+
+            t0 = mem64[spec_in + BlurBandSpec.pixels]
+            mem64[stack + frame.pixels] = t0
+            t0:32 = mem32[spec_in + BlurBandSpec.height]
+            mem64[stack + frame.height] = t0
             t0 -= 1
             mem64[stack + frame.last_idx] = t0
+            t0:32 = mem32[spec_in + BlurBandSpec.stride_px]
+            t0 <<= 2
+            mem64[stack + frame.stride_b] = t0
+            t0:32 = mem32[spec_in + BlurBandSpec.radius]
+            if t0 >u BLUR_MAX_RADIUS then
+                t0 = BLUR_MAX_RADIUS
+            end
+            mem64[stack + frame.rad] = t0
+            mem64[stack + frame.scratch] = scr_in
+            mem64[stack + frame.outer] = x0_in
+            mem64[stack + frame.x_end] = x1_in
 
+            // recip = ((1 << 32) + (k >> 1)) / k where k = 2 * rad + 1
+            a1 := t0
+            a1 <<= 1
+            a1 += 1
+            movi @a0, 4294967296
+            t0 := a1
+            t0 >>= 1
+            a0 += t0
+            invoke math.divide_unsigned_64
+            recip_r := res
+            movi @half_r, 2147483648
+
+            // Fetch 12-bit linear LUT base pointers once (kept live in s2l_r/l2s_r across the band)
+            invoke color.linear_lut_ptrs
+            s2l_r := res
+            l2s_r := res1
+
+            //   - rad <= 24: 16-column L1-cacheline strip-tiled with delayed ring buffer (zero scratch_row growth)
+            //   - rad > 24:  fallback 1-column loop using caller scratch_row
             t0 = mem64[stack + frame.rad]
             if t0 <=u 24 then
-                t0 = 0
-                mem64[stack + frame.outer] = t0
-                t1 = mem64[stack + frame.width]
+                t0 = mem64[stack + frame.outer]
+                t1 = mem64[stack + frame.x_end]
                 while t0 <u t1 do
-                    // tile_w = min(16, width - strip_x)
+                    // tile_w = min(16, x_end - outer)
                     a3 := t1
                     a3 -= t0
                     if a3 >u 16 then
@@ -1096,12 +1225,11 @@ blur_backdrop_linear:
                     t0 = mem64[stack + frame.outer]
                     t0 += 16
                     mem64[stack + frame.outer] = t0
-                    t1 = mem64[stack + frame.width]
+                    t1 = mem64[stack + frame.x_end]
                 end
             else
-                t0 = 0
-                mem64[stack + frame.outer] = t0
-                t1 = mem64[stack + frame.width]
+                t0 = mem64[stack + frame.outer]
+                t1 = mem64[stack + frame.x_end]
                 while t0 <u t1 do
                     a1 = mem64[stack + frame.pixels]
                     a0 := t0
@@ -1270,9 +1398,69 @@ blur_backdrop_linear:
                     t0 = mem64[stack + frame.outer]
                     t0 += 1
                     mem64[stack + frame.outer] = t0
-                    t1 = mem64[stack + frame.width]
+                    t1 = mem64[stack + frame.x_end]
                 end
             end
+        end
+        ret
+    end
+
+// blur_backdrop_linear(arg0=pixels, arg1=width, arg2=height, arg3=stride_px, arg4=radius, arg5=scratch_row)
+// Thin wrapper over blur_backdrop_linear_horiz_band(0, h) + blur_backdrop_linear_vert_band(0, w) (zero duplication).
+blur_backdrop_linear:
+    do
+        let pix_in @ abi.arg0, w_in @ abi.arg1, h_in @ abi.arg2
+        let str_in @ abi.arg3, rad_in @ abi.arg4, scr_in @ abi.arg5
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3
+        let w_s @ abi.s0, h_s @ abi.s1, scr_s @ abi.s2
+        let t0 @ abi.t0
+
+        if pix_in == 0 then
+            ret
+        end
+        if scr_in == 0 then
+            ret
+        end
+        w_in:32   := w_in:32
+        h_in:32   := h_in:32
+        str_in:32 := str_in:32
+        rad_in:32 := rad_in:32
+        if w_in == 0 then
+            ret
+        end
+        if h_in == 0 then
+            ret
+        end
+        if str_in <u w_in then
+            ret
+        end
+        if rad_in == 0 then
+            ret
+        end
+
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, locals(spec: u8[BlurBandSpec.SIZE]), align 16
+            w_s := w_in
+            h_s := h_in
+            scr_s := scr_in
+
+            addr_stack @t0, frame.spec
+            mem64[t0 + BlurBandSpec.pixels] = pix_in
+            mem32[t0 + BlurBandSpec.width] = w_in:32
+            mem32[t0 + BlurBandSpec.height] = h_in:32
+            mem32[t0 + BlurBandSpec.stride_px] = str_in:32
+            mem32[t0 + BlurBandSpec.radius] = rad_in:32
+
+            a0 := t0
+            a1 = 0
+            a2 := h_s
+            a3 := scr_s
+            invoke blur_backdrop_linear_horiz_band
+
+            addr_stack @a0, frame.spec
+            a1 = 0
+            a2 := w_s
+            a3 := scr_s
+            invoke blur_backdrop_linear_vert_band
         end
         ret
     end
