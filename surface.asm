@@ -328,7 +328,7 @@ _corner_hits16:
 draw_bordered_box_ex:
     do
         let surf_in @ abi.arg0, spec_in @ abi.arg1
-        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, a4 @ abi.arg4, a5 @ abi.arg5
         let res @ abi.ret0, res1 @ abi.ret1
         let t0 @ abi.t0, t1 @ abi.t1
 
@@ -1158,27 +1158,28 @@ draw_bordered_box_ex:
                                 end
                             end
                         else
-                            // Translucent interior middle row: zero corner classification, direct border/interior
-                            while px <u x1_r do
-                                t0 = mem64[stack + frame.bx]
-                                t1 := px
-                                t1 -= t0
-                                mem32[stack + frame.rx] = t1:32
-                                a0:32 = mem32[stack + frame.left_b_end]
-                                a1:32 = mem32[stack + frame.right_b_start]
-                                a2 = 0
-                                if t1 <u a0 then
-                                    a2 = 1
-                                elseif t1 >=u a1 then
-                                    a2 = 1
-                                end
-                                if a2 ~= 0 then
-                                    a0:32 = mem32[stack + frame.border_is_opaque]
-                                    if a0 ~= 0 then
-                                        a1:32 = mem32[stack + frame.border_c]
-                                        t0 = mem64[stack + frame.dst_ptr]
+                            // Non-opaque interior middle row: split into [left border] [interior span] [right border]
+                            // 1. Left border span: [px, min(x1_r, bx + left_b_end))
+                            a2 = mem64[stack + frame.bx]
+                            a0:32 = mem32[stack + frame.left_b_end]
+                            a2 += a0
+                            if a2 >s x1_r then
+                                a2 := x1_r
+                            end
+                            if px <s a2 then
+                                a0:32 = mem32[stack + frame.border_is_opaque]
+                                if a0 ~= 0 then
+                                    a1:32 = mem32[stack + frame.border_c]
+                                    t0 = mem64[stack + frame.dst_ptr]
+                                    while px <s a2 do
                                         mem32[t0] = a1:32
-                                    else
+                                        t0 += 4
+                                        px += 1
+                                    end
+                                    mem64[stack + frame.dst_ptr] = t0
+                                else
+                                    mem32[stack + frame.rx] = a2:32
+                                    while px <s a2 do
                                         t0 = mem64[stack + frame.dst_ptr]
                                         a0:32 = mem32[t0]
                                         a1:32 = mem32[stack + frame.border_c]
@@ -1186,59 +1187,253 @@ draw_bordered_box_ex:
                                         invoke color.blend_linear_over
                                         t0 = mem64[stack + frame.dst_ptr]
                                         mem32[t0] = res:32
+                                        t0 += 4
+                                        mem64[stack + frame.dst_ptr] = t0
+                                        px += 1
+                                        a2:32 = mem32[stack + frame.rx]
                                     end
-                                else
-                                    t0 = mem64[stack + frame.dst_ptr]
-                                    a0:32 = mem32[t0]
-                                    a1:32 = mem32[stack + frame.row_fill]
-                                    a2 = 255
-                                    invoke color.blend_linear_over
-                                    cur_px := res
-                                    a0:32 = mem32[stack + frame.in_h]
-                                    if a0 == 1 then
-                                        a0 := cur_px
-                                        a1:32 = mem32[stack + frame.hi_c]
-                                        a2 = 255
-                                        invoke color.blend_linear_over
-                                        cur_px := res
-                                    elseif a0 == 2 then
-                                        a0 := cur_px
-                                        a1:32 = mem32[stack + frame.hi_bot_c]
-                                        a2 = 255
-                                        invoke color.blend_linear_over
-                                        cur_px := res
+                                end
+                            end
+
+                            // 2. Interior span: [px, min(x1_r, bx + right_b_start))
+                            a2 = mem64[stack + frame.bx]
+                            a0:32 = mem32[stack + frame.right_b_start]
+                            a2 += a0
+                            if a2 >s x1_r then
+                                a2 := x1_r
+                            end
+                            if px <s a2 then
+                                a0:32 = mem32[stack + frame.in_h]
+                                a1:32 = mem32[stack + frame.out_h]
+                                a0 |= a1
+                                if a0 == 0 then
+                                    // Non-bevel middle row: check fill_alpha (0 = hollow O(1) skip, 1..254 = inline linear-light blend)
+                                    t0:32 = mem32[stack + frame.row_fill]
+                                    a1 := t0
+                                    a1 >>= 24
+                                    a1 &= 0xFF
+                                    if a1 == 0 then
+                                        // Hollow border-only fast path: O(1) skip across interior span
+                                        t1 := a2
+                                        t1 -= px
+                                        t1 <<= 2
+                                        t0 = mem64[stack + frame.dst_ptr]
+                                        t0 += t1
+                                        mem64[stack + frame.dst_ptr] = t0
+                                        px := a2
                                     else
-                                        a0:32 = mem32[stack + frame.out_h]
-                                        if a0 ~= 0 then
-                                            t1:32 = mem32[stack + frame.rx]
-                                            a2 = 0
-                                            a0:32 = mem32[stack + frame.hi_left_col]
-                                            a1:32 = mem32[stack + frame.hi_left_end]
-                                            if t1 >=u a0 then
-                                                if t1 <u a1 then
-                                                    a2 = 1
+                                        // Translucent solid span fast path (1..254): precompute row constants once, inline linear-light blend
+                                        mem32[stack + frame.rx] = a2:32
+                                        invoke color.linear_lut_ptrs
+                                        a4 := res
+                                        a5 := res1
+
+                                        t0:32 = mem32[stack + frame.row_fill]
+                                        a0 := t0
+                                        a0 >>= 24
+                                        a0 &= 0xFF
+                                        cur_px = 255
+                                        cur_px -= a0
+
+                                        a1 := t0
+                                        a1 &= 0xFF
+                                        a1 = mem16[a4 + a1 * 2]
+                                        a1 *= a0
+                                        mem32[stack + frame.row_hi_pre] = a1:32
+
+                                        a1 := t0
+                                        a1 >>= 8
+                                        a1 &= 0xFF
+                                        a1 = mem16[a4 + a1 * 2]
+                                        a1 *= a0
+                                        mem32[stack + frame.row_hi_bot_pre] = a1:32
+
+                                        a1 := t0
+                                        a1 >>= 16
+                                        a1 &= 0xFF
+                                        a1 = mem16[a4 + a1 * 2]
+                                        a1 *= a0
+                                        mem32[stack + frame.row_hi_side_pre] = a1:32
+
+                                        a2 = mem64[stack + frame.dst_ptr]
+                                        t0:32 = mem32[stack + frame.rx]
+                                        while px <s t0 do
+                                            a0:32 = mem32[a2]
+                                            movi @t0, 0xFF000000
+                                            if a0 >=u t0 then
+                                                // Opaque destination (da == 255): inline 12-bit linear-light source-over
+                                                a3 := t0
+
+                                                // Blue
+                                                a1 := a0
+                                                a1 &= 0xFF
+                                                t1 = mem16[a4 + a1 * 2]
+                                                t1 *= cur_px
+                                                t0:32 = mem32[stack + frame.row_hi_pre]
+                                                t0 += t1
+                                                t0 += 128
+                                                t1 := t0
+                                                t1 >>= 8
+                                                t0 += t1
+                                                t0 >>= 8
+                                                if t0 >u 4095 then
+                                                    t0 = 4095
                                                 end
-                                            end
-                                            a0:32 = mem32[stack + frame.hi_right_col]
-                                            if t1 >=u a0 then
-                                                a2 = 1
-                                            end
-                                            if a2 ~= 0 then
-                                                a0 := cur_px
-                                                a1:32 = mem32[stack + frame.hi_side_c]
+                                                t1 = mem8[a5 + t0]
+                                                a3 |= t1
+
+                                                // Green
+                                                a1 := a0
+                                                a1 >>= 8
+                                                a1 &= 0xFF
+                                                t1 = mem16[a4 + a1 * 2]
+                                                t1 *= cur_px
+                                                t0:32 = mem32[stack + frame.row_hi_bot_pre]
+                                                t0 += t1
+                                                t0 += 128
+                                                t1 := t0
+                                                t1 >>= 8
+                                                t0 += t1
+                                                t0 >>= 8
+                                                if t0 >u 4095 then
+                                                    t0 = 4095
+                                                end
+                                                t1 = mem8[a5 + t0]
+                                                t1 <<= 8
+                                                a3 |= t1
+
+                                                // Red
+                                                a1 := a0
+                                                a1 >>= 16
+                                                a1 &= 0xFF
+                                                t1 = mem16[a4 + a1 * 2]
+                                                t1 *= cur_px
+                                                t0:32 = mem32[stack + frame.row_hi_side_pre]
+                                                t0 += t1
+                                                t0 += 128
+                                                t1 := t0
+                                                t1 >>= 8
+                                                t0 += t1
+                                                t0 >>= 8
+                                                if t0 >u 4095 then
+                                                    t0 = 4095
+                                                end
+                                                t1 = mem8[a5 + t0]
+                                                t1 <<= 16
+                                                a3 |= t1
+
+                                                mem32[a2] = a3:32
+                                                a2 += 4
+                                                px += 1
+                                            else
+                                                // Non-opaque destination (da < 255): exact fallback to color.blend_linear_over
+                                                mem64[stack + frame.dst_ptr] = a2
+                                                a1:32 = mem32[stack + frame.row_fill]
                                                 a2 = 255
                                                 invoke color.blend_linear_over
-                                                cur_px := res
+                                                t0 = mem64[stack + frame.dst_ptr]
+                                                mem32[t0] = res:32
+                                                t0 += 4
+                                                mem64[stack + frame.dst_ptr] = t0
+                                                px += 1
+                                                invoke color.linear_lut_ptrs
+                                                a4 := res
+                                                a5 := res1
+                                                a2 = mem64[stack + frame.dst_ptr]
+                                            end
+                                            t0:32 = mem32[stack + frame.rx]
+                                        end
+                                        mem64[stack + frame.dst_ptr] = a2
+                                    end
+                                else
+                                    // 1px bevel row (in_h != 0 || out_h != 0): keep exact color.blend_linear_over associativity
+                                    mem32[stack + frame.c_sides] = a2:32
+                                    while px <s a2 do
+                                        t0 = mem64[stack + frame.bx]
+                                        t1 := px
+                                        t1 -= t0
+                                        mem32[stack + frame.rx] = t1:32
+
+                                        t0 = mem64[stack + frame.dst_ptr]
+                                        a0:32 = mem32[t0]
+                                        a1:32 = mem32[stack + frame.row_fill]
+                                        a2 = 255
+                                        invoke color.blend_linear_over
+                                        cur_px := res
+                                        a0:32 = mem32[stack + frame.in_h]
+                                        if a0 == 1 then
+                                            a0 := cur_px
+                                            a1:32 = mem32[stack + frame.hi_c]
+                                            a2 = 255
+                                            invoke color.blend_linear_over
+                                            cur_px := res
+                                        elseif a0 == 2 then
+                                            a0 := cur_px
+                                            a1:32 = mem32[stack + frame.hi_bot_c]
+                                            a2 = 255
+                                            invoke color.blend_linear_over
+                                            cur_px := res
+                                        else
+                                            a0:32 = mem32[stack + frame.out_h]
+                                            if a0 ~= 0 then
+                                                t1:32 = mem32[stack + frame.rx]
+                                                a2 = 0
+                                                a0:32 = mem32[stack + frame.hi_left_col]
+                                                a1:32 = mem32[stack + frame.hi_left_end]
+                                                if t1 >=u a0 then
+                                                    if t1 <u a1 then
+                                                        a2 = 1
+                                                    end
+                                                end
+                                                a0:32 = mem32[stack + frame.hi_right_col]
+                                                if t1 >=u a0 then
+                                                    a2 = 1
+                                                end
+                                                if a2 ~= 0 then
+                                                    a0 := cur_px
+                                                    a1:32 = mem32[stack + frame.hi_side_c]
+                                                    a2 = 255
+                                                    invoke color.blend_linear_over
+                                                    cur_px := res
+                                                end
                                             end
                                         end
+                                        t0 = mem64[stack + frame.dst_ptr]
+                                        mem32[t0] = cur_px:32
+                                        t0 += 4
+                                        mem64[stack + frame.dst_ptr] = t0
+                                        px += 1
+                                        a2:32 = mem32[stack + frame.c_sides]
                                     end
-                                    t0 = mem64[stack + frame.dst_ptr]
-                                    mem32[t0] = cur_px:32
                                 end
-                                t0 = mem64[stack + frame.dst_ptr]
-                                t0 += 4
-                                mem64[stack + frame.dst_ptr] = t0
-                                px += 1
+                            end
+
+                            // 3. Right border span: [px, x1_r)
+                            if px <s x1_r then
+                                a0:32 = mem32[stack + frame.border_is_opaque]
+                                if a0 ~= 0 then
+                                    a1:32 = mem32[stack + frame.border_c]
+                                    t0 = mem64[stack + frame.dst_ptr]
+                                    while px <s x1_r do
+                                        mem32[t0] = a1:32
+                                        t0 += 4
+                                        px += 1
+                                    end
+                                    mem64[stack + frame.dst_ptr] = t0
+                                else
+                                    while px <s x1_r do
+                                        t0 = mem64[stack + frame.dst_ptr]
+                                        a0:32 = mem32[t0]
+                                        a1:32 = mem32[stack + frame.border_c]
+                                        a2 = 255
+                                        invoke color.blend_linear_over
+                                        t0 = mem64[stack + frame.dst_ptr]
+                                        mem32[t0] = res:32
+                                        t0 += 4
+                                        mem64[stack + frame.dst_ptr] = t0
+                                        px += 1
+                                    end
+                                end
                             end
                         end
                         goto .row_done
@@ -2167,7 +2362,7 @@ blit_retina:
             ret
         end
 
-        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(src_surf: u8[40], op_buf: u8[32], surf: u64, dst_pix: u64, dst_str: u64, src_pix: u64, src_w: u64, src_h: u64, src_str: u64, dx: u64, dy: u64, dw: u64, dh: u64, rad: u64, flags: u64, g_alpha: u64, x0: u64, y0: u64, x1: u64, y1: u64, py: u64, px: u64, dst_ptr: u64, sy_q16: u64, sx_q16: u64, step_x: u64, step_y: u64, u_max: u64, v_max: u64, sample: u64), align 16
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(src_surf: u8[40], op_buf: u8[32], surf: u64, dst_pix: u64, dst_str: u64, src_pix: u64, src_w: u64, src_h: u64, src_str: u64, dx: u64, dy: u64, dw: u64, dh: u64, rad: u64, flags: u64, g_alpha: u64, x0: u64, y0: u64, x1: u64, y1: u64, py: u64, px: u64, dst_ptr: u64, sy_q16: u64, sx_q16: u64, step_x: u64, step_y: u64, u_max: u64, v_max: u64, sample: u64, row0_ptr: u64, row1_ptr: u64, wy0: u64, row_ly: u64), align 16
             let c00 @ abi.s0, c10 @ abi.s1, c01 @ abi.s2, c11 @ abi.s3, fx @ abi.s4, fy @ abi.s5
 
             mem64[stack + frame.surf] = surf_in
@@ -2983,7 +3178,7 @@ blit_retina:
             t0 <<= 16
             mem64[stack + frame.v_max] = t0
 
-            // Scanline loop
+            // Scanline loop (hoisted Y sampling, incremental u_q16, corner-row splitting, 64-bit 2-lane SWAR bilinear)
             t1 = mem64[stack + frame.y0]
             mem64[stack + frame.py] = t1
             t0 = mem64[stack + frame.y1]
@@ -2998,116 +3193,166 @@ blit_retina:
                 a1 += t0
                 mem64[stack + frame.dst_ptr] = a1
 
-                // v_q16 = (py - dy) * step_y + (step_y >> 1) - 32768 (pixel-center mapped)
+                // ry = py - dy
                 t0 = mem64[stack + frame.dy]
                 t1 -= t0
+
+                // Classify corner row ONCE per scanline: row_ly = -1 on middle rows (bypasses corner SDF completely)
+                a2 = -1
+                a3 = mem64[stack + frame.rad]
+                if a3 >s 0 then
+                    if t1 <s a3 then
+                        a2 := t1
+                    else
+                        a4 = mem64[stack + frame.dh]
+                        a4 -= a3
+                        if t1 >=s a4 then
+                            a2 = mem64[stack + frame.dh]
+                            a2 -= 1
+                            a2 -= t1
+                        end
+                    end
+                end
+                mem64[stack + frame.row_ly] = a2
+
+                // Hoist Y sampling: v_q16 = ry * step_y + (step_y >> 1)
                 a2 = mem64[stack + frame.step_y]
                 t1 *= a2
                 a2 >>= 1
                 t1 += a2
                 mem64[stack + frame.sy_q16] = t1
 
+                a3 = mem64[stack + frame.flags]
+                a3 &= BLIT_FLAG_BILINEAR
+                if a3 == 0 then
+                    // Nearest Y row pointer
+                    t1 >>= 16
+                    a1 = mem64[stack + frame.src_h]
+                    a1 -= 1
+                    if t1 >u a1 then
+                        t1 := a1
+                    end
+                    a2 = mem64[stack + frame.src_str]
+                    t1 *= a2
+                    t1 <<= 2
+                    a2 = mem64[stack + frame.src_pix]
+                    a2 += t1
+                    mem64[stack + frame.row0_ptr] = a2
+                else
+                    // Bilinear Y weights (fy, wy0 = 256 - fy) and row0_ptr / row1_ptr
+                    movi @a1, 32768
+                    if t1 <=u a1 then
+                        t1 = 0
+                    else
+                        t1 -= a1
+                    end
+                    a1 = mem64[stack + frame.v_max]
+                    if t1 >u a1 then
+                        t1 := a1
+                    end
+                    fy := t1
+                    fy >>= 8
+                    fy &= 0xFF
+                    a1 = 256
+                    a1 -= fy
+                    mem64[stack + frame.wy0] = a1
+
+                    t1 >>= 16                       // sy0
+                    a1 := t1
+                    a1 += 1
+                    a2 = mem64[stack + frame.src_h]
+                    a2 -= 1
+                    if a1 >u a2 then
+                        a1 := a2                    // sy1
+                    end
+                    a2 = mem64[stack + frame.src_str]
+                    t1 *= a2
+                    t1 <<= 2
+                    a1 *= a2
+                    a1 <<= 2
+                    a2 = mem64[stack + frame.src_pix]
+                    t1 += a2
+                    a1 += a2
+                    mem64[stack + frame.row0_ptr] = t1
+                    mem64[stack + frame.row1_ptr] = a1
+                end
+
+                // Initialize incremental u_q16 = (x0 - dx) * step_x + (step_x >> 1) once per scanline
+                t0 := a0
+                t1 = mem64[stack + frame.dx]
+                t0 -= t1
+                a2 = mem64[stack + frame.step_x]
+                t0 *= a2
+                a2 >>= 1
+                t0 += a2
+                mem64[stack + frame.sx_q16] = t0
+
                 mem64[stack + frame.px] = a0
                 a1 = mem64[stack + frame.x1]
                 while a0 <s a1 do
-                    // Optional rounded corner coverage (0..255)
+                    // Optional rounded corner coverage (0..255): bypassed completely on middle rows (row_ly < 0)
                     a3 = 255
-                    t0 = mem64[stack + frame.rad]
-                    if t0 >s 0 then
-                        // Local box coordinates rx = px - dx, ry = py - dy
+                    a1 = mem64[stack + frame.row_ly]
+                    if a1 >=s 0 then
+                        t0 = mem64[stack + frame.rad]
                         t1 = mem64[stack + frame.dx]
-                        a0 -= t1        // rx
-                        t1 = mem64[stack + frame.py]
-                        a2 = mem64[stack + frame.dy]
-                        t1 -= a2        // ry
-
-                        // Check if in corner
+                        a0 -= t1                    // rx = px - dx
                         a4 = 0
-                        if t1 <s t0 then
+                        if a0 <s t0 then
                             a4 = 1
-                            a1 := t1    // ly
+                            // lx already in a0
                         else
-                            a2 = mem64[stack + frame.dh]
+                            a2 = mem64[stack + frame.dw]
                             a2 -= t0
-                            if t1 >=s a2 then
+                            if a0 >=s a2 then
                                 a4 = 1
-                                a1 = mem64[stack + frame.dh]
-                                a1 -= 1
-                                a1 -= t1
+                                a2 = mem64[stack + frame.dw]
+                                a2 -= 1
+                                a2 -= a0
+                                a0 := a2
                             end
                         end
                         if a4 ~= 0 then
-                            a4 = 0
-                            if a0 <s t0 then
-                                a4 = 1
-                                // lx already in a0
-                            else
-                                a2 = mem64[stack + frame.dw]
-                                a2 -= t0
-                                if a0 >=s a2 then
-                                    a4 = 1
-                                    a2 = mem64[stack + frame.dw]
-                                    a2 -= 1
-                                    a2 -= a0
-                                    a0 := a2
-                                end
+                            // a0 = lx, a1 = row_ly, a2 = rad, a3 = 0
+                            a2 := t0
+                            a3 = 0
+                            invoke _corner_hits16
+                            if res == 0 then
+                                goto .next_x
                             end
-                            if a4 ~= 0 then
-                                a2 := t0
-                                a3 = 0
-                                invoke _corner_hits16
-                                if res == 0 then
-                                    goto .next_x
-                                end
-                                a3 := res
-                                a3 <<= 8
-                                a3 -= res
-                                a3 += 8
-                                a3 >>= 4
-                            else
-                                a3 = 255
-                            end
+                            a3 := res
+                            a3 <<= 8
+                            a3 -= res
+                            a3 += 8
+                            a3 >>= 4
                         end
                     end
 
-                    // Save corner coverage in fx temporarily? Better: sample source pixel first (preserve cov in c11? No, stack!)
-                    // Actually compute u_q16 = (px - dx) * step_x + (step_x >> 1)
-                    mem64[stack + frame.sample] = a3        // temporarily hold cov in sample slot!
-                    t0 = mem64[stack + frame.px]
-                    t1 = mem64[stack + frame.dx]
-                    t0 -= t1
-                    a2 = mem64[stack + frame.step_x]
-                    t0 *= a2
-                    a2 >>= 1
-                    t0 += a2
-                    mem64[stack + frame.sx_q16] = t0
+                    mem64[stack + frame.sample] = a3        // hold corner cov (1..255)
+                    t0 = mem64[stack + frame.sx_q16]
 
                     t1 = mem64[stack + frame.flags]
                     t1 &= BLIT_FLAG_BILINEAR
                     if t1 == 0 then
-                        // Nearest sample: sx = clamp(u_q16 >> 16, 0, src_w - 1)
+                        // Nearest sample using hoisted row0_ptr
                         t0 >>= 16
                         a0 = mem64[stack + frame.src_w]
                         a0 -= 1
                         if t0 >u a0 then
                             t0 := a0
                         end
-                        t1 = mem64[stack + frame.sy_q16]
-                        t1 >>= 16
-                        a1 = mem64[stack + frame.src_h]
-                        a1 -= 1
-                        if t1 >u a1 then
-                            t1 := a1
+                        a2 = mem64[stack + frame.row0_ptr]
+                        c00:32 = mem32[a2 + t0 * 4]
+                        t0 = mem64[stack + frame.flags]
+                        t0 &= BLIT_FLAG_PREMUL
+                        if t0 ~= 0 then
+                            movi @t1, 0x01000000
+                            if c00 <u t1 then
+                                goto .next_x
+                            end
                         end
-                        a2 = mem64[stack + frame.src_str]
-                        t1 *= a2
-                        t1 += t0
-                        t1 <<= 2
-                        a2 = mem64[stack + frame.src_pix]
-                        a2 += t1
-                        c00:32 = mem32[a2]
                     else
-                        // Bilinear sample centered at (u_q16 - 32768, v_q16 - 32768)
+                        // Bilinear sample using hoisted row0_ptr/row1_ptr/fy/wy0 and 64-bit 2-lane SWAR
                         movi @a0, 32768
                         if t0 <=u a0 then
                             t0 = 0
@@ -3122,133 +3367,198 @@ blit_retina:
                         fx >>= 8
                         fx &= 0xFF
                         a2 := t0
-                        a2 >>= 16           // sx0
+                        a2 >>= 16                   // sx0
                         a3 := a2
                         a3 += 1
                         t1 = mem64[stack + frame.src_w]
                         t1 -= 1
                         if a3 >u t1 then
-                            a3 := t1        // sx1
+                            a3 := t1                // sx1
                         end
 
-                        t0 = mem64[stack + frame.sy_q16]
-                        if t0 <=u a0 then
-                            t0 = 0
-                        else
-                            t0 -= a0
-                        end
-                        a1 = mem64[stack + frame.v_max]
-                        if t0 >u a1 then
-                            t0 := a1
-                        end
-                        fy := t0
-                        fy >>= 8
-                        fy &= 0xFF
-                        t0 >>= 16           // sy0
-                        t1 := t0
-                        t1 += 1
-                        a0 = mem64[stack + frame.src_h]
-                        a0 -= 1
-                        if t1 >u a0 then
-                            t1 := a0        // sy1
-                        end
+                        a0 = mem64[stack + frame.row0_ptr]
+                        c00:32 = mem32[a0 + a2 * 4]
+                        c10:32 = mem32[a0 + a3 * 4]
+                        a1 = mem64[stack + frame.row1_ptr]
+                        c01:32 = mem32[a1 + a2 * 4]
+                        c11:32 = mem32[a1 + a3 * 4]
 
-                        // Fetch 4 neighbors c00, c10, c01, c11
-                        a0 = mem64[stack + frame.src_str]
-                        t0 *= a0
-                        t1 *= a0
-                        a1 = mem64[stack + frame.src_pix]
-
-                        a4 := t0
-                        a4 += a2
-                        a4 <<= 2
-                        a4 += a1
-                        c00:32 = mem32[a4]
-
-                        a4 := t0
-                        a4 += a3
-                        a4 <<= 2
-                        a4 += a1
-                        c10:32 = mem32[a4]
-
-                        a4 := t1
-                        a4 += a2
-                        a4 <<= 2
-                        a4 += a1
-                        c01:32 = mem32[a4]
-
-                        a4 := t1
-                        a4 += a3
-                        a4 <<= 2
-                        a4 += a1
-                        c11:32 = mem32[a4]
-
-                        // Bilinear blend all 4 channels with weights (256-fx)*(256-fy) etc.
-                        a4 = 0              // final argb
-                        t0 = 0              // shift = 0, 8, 16, 24
-                        while t0 <=u 24 do
-                            // Extract channel from c00, c10, c01, c11
-                            a0 := c00
-                            a1 := c10
-                            a2 := c01
-                            a3 := c11
-                            if t0 == 8 then
-                                a0 >>= 8
-                                a1 >>= 8
-                                a2 >>= 8
-                                a3 >>= 8
-                            elseif t0 == 16 then
-                                a0 >>= 16
-                                a1 >>= 16
-                                a2 >>= 16
-                                a3 >>= 16
-                            elseif t0 == 24 then
-                                a0 >>= 24
-                                a1 >>= 24
-                                a2 >>= 24
-                                a3 >>= 24
+                        // Early-out transparent quads under BLIT_FLAG_PREMUL
+                        a0 := c00
+                        a0 |= c10
+                        a0 |= c01
+                        a0 |= c11
+                        t0 = mem64[stack + frame.flags]
+                        t0 &= BLIT_FLAG_PREMUL
+                        if t0 ~= 0 then
+                            movi @t1, 0x01000000
+                            if a0 <u t1 then
+                                goto .next_x
                             end
-                            a0 &= 0xFF
-                            a1 &= 0xFF
-                            a2 &= 0xFF
-                            a3 &= 0xFF
+                        end
 
-                            // top = a0 * (256 - fx) + a1 * fx
-                            t1 = 256
-                            t1 -= fx
-                            a0 *= t1
+                        // Compute and4 to detect all-opaque quads (and4 >= 0xFF000000)
+                        a5 := c00
+                        a5 &= c10
+                        a5 &= c01
+                        a5 &= c11
+
+                        // wx0 = 256 - fx
+                        a4 = 256
+                        a4 -= fx
+
+                        // 64-bit 2-lane SWAR bilinear for (B at bit 0, R at bit 32)
+                        a0 := c00
+                        a0 >>= 16
+                        a0 &= 0xFF
+                        a0 <<= 32
+                        t0 := c00
+                        t0 &= 0xFF
+                        a0 |= t0
+
+                        a1 := c10
+                        a1 >>= 16
+                        a1 &= 0xFF
+                        a1 <<= 32
+                        t0 := c10
+                        t0 &= 0xFF
+                        a1 |= t0
+
+                        a0 *= a4
+                        a1 *= fx
+                        a0 += a1
+
+                        a2 := c01
+                        a2 >>= 16
+                        a2 &= 0xFF
+                        a2 <<= 32
+                        t0 := c01
+                        t0 &= 0xFF
+                        a2 |= t0
+
+                        a3 := c11
+                        a3 >>= 16
+                        a3 &= 0xFF
+                        a3 <<= 32
+                        t0 := c11
+                        t0 &= 0xFF
+                        a3 |= t0
+
+                        a2 *= a4
+                        a3 *= fx
+                        a2 += a3
+
+                        t0 = mem64[stack + frame.wy0]
+                        a0 *= t0
+                        a2 *= fy
+                        a0 += a2
+                        movi @t1, 0x0000800000008000
+                        a0 += t1
+
+                        // Unpack out_rb = (out_r << 16) | out_b into a3
+                        a3 := a0
+                        a3 >>= 16
+                        a3 &= 0xFF
+                        a0 >>= 48
+                        a0 &= 0xFF
+                        a0 <<= 16
+                        a3 |= a0
+
+                        movi @t0, 0xFF000000
+                        if a5 >=u t0 then
+                            // All 4 opaque: skip A interpolation (out_a = 0xFF000000), scalar G bilinear
+                            a0 := c00
+                            a0 >>= 8
+                            a0 &= 0xFF
+                            a0 *= a4
+                            a1 := c10
+                            a1 >>= 8
+                            a1 &= 0xFF
                             a1 *= fx
                             a0 += a1
 
-                            // bot = a2 * (256 - fx) + a3 * fx
-                            a2 *= t1
-                            a3 *= fx
-                            a2 += a3
+                            a2 := c01
+                            a2 >>= 8
+                            a2 &= 0xFF
+                            a2 *= a4
+                            a1 := c11
+                            a1 >>= 8
+                            a1 &= 0xFF
+                            a1 *= fx
+                            a2 += a1
 
-                            // val = (top * (256 - fy) + bot * fy + 32768) >> 16
-                            t1 = 256
-                            t1 -= fy
+                            t1 = mem64[stack + frame.wy0]
                             a0 *= t1
                             a2 *= fy
                             a0 += a2
                             movi @t1, 32768
                             a0 += t1
                             a0 >>= 16
-                            if a0 >u 255 then
-                                a0 = 255
-                            end
+                            a0 &= 0xFF
+                            a0 <<= 8
+                            a3 |= a0
+                            a3 |= t0
+                            c00 := a3
+                        else
+                            // 64-bit 2-lane SWAR bilinear for (G at bit 0, A at bit 32)
+                            a0 := c00
+                            a0 >>= 24
+                            a0 <<= 32
+                            t0 := c00
+                            t0 >>= 8
+                            t0 &= 0xFF
+                            a0 |= t0
 
-                            if t0 == 8 then
-                                a0 <<= 8
-                            elseif t0 == 16 then
-                                a0 <<= 16
-                            elseif t0 == 24 then
-                                a0 <<= 24
-                            end
-                            a4 |= a0
-                            t0 += 8
+                            a1 := c10
+                            a1 >>= 24
+                            a1 <<= 32
+                            t0 := c10
+                            t0 >>= 8
+                            t0 &= 0xFF
+                            a1 |= t0
+
+                            a0 *= a4
+                            a1 *= fx
+                            a0 += a1
+
+                            a2 := c01
+                            a2 >>= 24
+                            a2 <<= 32
+                            t0 := c01
+                            t0 >>= 8
+                            t0 &= 0xFF
+                            a2 |= t0
+
+                            a5 := c11
+                            a5 >>= 24
+                            a5 <<= 32
+                            t0 := c11
+                            t0 >>= 8
+                            t0 &= 0xFF
+                            a5 |= t0
+
+                            a2 *= a4
+                            a5 *= fx
+                            a2 += a5
+
+                            t0 = mem64[stack + frame.wy0]
+                            a0 *= t0
+                            a2 *= fy
+                            a0 += a2
+                            movi @t1, 0x0000800000008000
+                            a0 += t1
+
+                            t0 := a0
+                            t0 >>= 16
+                            t0 &= 0xFF
+                            t0 <<= 8
+                            a3 |= t0
+                            a0 >>= 48
+                            a0 &= 0xFF
+                            a0 <<= 24
+                            a3 |= a0
+                            c00 := a3
                         end
-                        c00 := a4
                     end
 
                     // Composite c00 onto destination with saved corner coverage * global alpha
@@ -3287,12 +3597,22 @@ blit_retina:
                             mem32[t1] = res:32
                         end
                     else
-                        // Premultiplied source: scale all 4 lanes by corner cov, then blit.blend_over
-                        if a2 <u 255 then
+                        // Premultiplied source: fast direct write when opaque & cov==255 & g_alpha==255
+                        if a2 == 255 then
+                            movi @t1, 0xFF000000
+                            if c00 >=u t1 then
+                                t1 = mem64[stack + frame.dst_ptr]
+                                mem32[t1] = c00:32
+                            else
+                                t1 = mem64[stack + frame.dst_ptr]
+                                a0:32 = mem32[t1]
+                                a1 := c00
+                                invoke blit.blend_over
+                                t1 = mem64[stack + frame.dst_ptr]
+                                mem32[t1] = res:32
+                            end
+                        else
                             // Scale c00's 4 channels by a2 (/255)
-                            a0 := c00
-                            a1 := a2
-                            // Inline mul255 across 4 bytes cleanly via blit.mul255
                             c10 = 0
                             t0 = 0
                             while t0 <=u 24 do
@@ -3321,17 +3641,20 @@ blit_retina:
                                 c10 |= a0
                                 t0 += 8
                             end
-                            c00 := c10
+                            t1 = mem64[stack + frame.dst_ptr]
+                            a0:32 = mem32[t1]
+                            a1 := c10
+                            invoke blit.blend_over
+                            t1 = mem64[stack + frame.dst_ptr]
+                            mem32[t1] = res:32
                         end
-                        t1 = mem64[stack + frame.dst_ptr]
-                        a0:32 = mem32[t1]
-                        a1 := c00
-                        invoke blit.blend_over
-                        t1 = mem64[stack + frame.dst_ptr]
-                        mem32[t1] = res:32
                     end
 
                 .next_x:
+                    t0 = mem64[stack + frame.sx_q16]
+                    t1 = mem64[stack + frame.step_x]
+                    t0 += t1
+                    mem64[stack + frame.sx_q16] = t0
                     t1 = mem64[stack + frame.dst_ptr]
                     t1 += 4
                     mem64[stack + frame.dst_ptr] = t1
