@@ -425,10 +425,18 @@ contract _validate_glyphs_outlines
 end
 
 contract _validate_pack
-    inputs    abi.arg0, abi.arg1, abi.arg2
+    inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3
     outputs   abi.ret0
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret1, abi.t0, abi.t1, flags
     stack_max 640
+    stack_net 0
+end
+
+contract _init_impl
+    inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5
+    outputs   abi.ret0
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 896
     stack_net 0
 end
 
@@ -573,6 +581,16 @@ end
 // init(service: *Service, pack_ptr: *const u8, pack_len: u64, cache_ptr: *u8, cache_cap: u64) -> err: u64
 // hydro: function init(service: *Service, pack_ptr: *const u8, pack_len: u64, cache_ptr: *u8, cache_cap: u64): u64
 contract init
+    inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4
+    outputs   abi.ret0
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 896
+    stack_net 0
+end
+
+// init_trusted(service: *Service, pack_ptr: *const u8, pack_len: u64, cache_ptr: *u8, cache_cap: u64) -> err: u64
+// hydro: function init_trusted(service: *Service, pack_ptr: *const u8, pack_len: u64, cache_ptr: *u8, cache_cap: u64): u64
+contract init_trusted
     inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4
     outputs   abi.ret0
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret1, abi.t0, abi.t1, flags
@@ -1004,10 +1022,11 @@ _validate_glyphs_outlines:
         ret
     end
 
-// _validate_pack(arg0=pack_ptr, arg1=pack_len, arg2=out_meta) -> ret0=err (OK or ERR_BAD_PACK)
+// _validate_pack(arg0=pack_ptr, arg1=pack_len, arg2=out_meta, arg3=trusted) -> ret0=err (OK or ERR_BAD_PACK)
+// When trusted != 0 (OS-sealed RO Slot 4 VMO), skips O(file) _crc32c_pack and O(glyphs) _validate_glyphs_outlines.
 _validate_pack:
     do
-        let pack_in @ abi.arg0, plen_in @ abi.arg1, meta_in @ abi.arg2
+        let pack_in @ abi.arg0, plen_in @ abi.arg1, meta_in @ abi.arg2, trusted_in @ abi.arg3
         let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, a4 @ abi.arg4
         let res @ abi.ret0
         let t0 @ abi.t0, t1 @ abi.t1
@@ -1026,12 +1045,13 @@ _validate_pack:
             ret
         end
 
-        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pack: u64, plen: u64, meta: u64, nfaces: u64, str_off: u64, str_len: u64, file_prev_end: u64, stored_crc: u64, flags: u64, fi: u64, foff: u64, flen: u64, fb: u64, dir_role: u64, dir_slant: u64, dir_wt: u64, dir_flags: u64, glyph_cnt: u64, kfmt: u64, sec_off: u64, sec_len: u64, sec_end: u64, glyphs_off_loc: u64, prev_end: u64, run_cnt: u64, ri: u64), align 16
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pack: u64, plen: u64, meta: u64, trusted: u64, nfaces: u64, str_off: u64, str_len: u64, file_prev_end: u64, stored_crc: u64, flags: u64, fi: u64, foff: u64, flen: u64, fb: u64, dir_role: u64, dir_slant: u64, dir_wt: u64, dir_flags: u64, glyph_cnt: u64, kfmt: u64, sec_off: u64, sec_len: u64, sec_end: u64, glyphs_off_loc: u64, prev_end: u64, run_cnt: u64, ri: u64), align 16
             let pack_r @ abi.s0, fb_r @ abi.s1, flen_r @ abi.s2, fi_r @ abi.s3, tmp_r @ abi.s4, tmp2_r @ abi.s5
 
             mem64[stack + frame.pack] = pack_in
             mem64[stack + frame.plen] = plen_in
             mem64[stack + frame.meta] = meta_in
+            mem64[stack + frame.trusted] = trusted_in
             pack_r := pack_in
 
             // Magic "GLYF" (+0)
@@ -1172,17 +1192,20 @@ _validate_pack:
             t0 <<= 2
             mem64[stack + frame.file_prev_end] = t0
 
-            // Verify CRC32C if PACK_FLAG_HAS_CRC set
-            t0 = mem64[stack + frame.flags]
-            t0 &= PACK_FLAG_HAS_CRC
-            if t0 ~= 0 then
-                a0 := pack_r
-                a1 = mem64[stack + frame.plen]
-                invoke _crc32c_pack
-                t0 = mem64[stack + frame.stored_crc]
-                if res ~= t0 then
-                    res = ERR_BAD_PACK
-                    goto .done
+            // Verify CRC32C if PACK_FLAG_HAS_CRC set (skipped when trusted != 0)
+            t1 = mem64[stack + frame.trusted]
+            if t1 == 0 then
+                t0 = mem64[stack + frame.flags]
+                t0 &= PACK_FLAG_HAS_CRC
+                if t0 ~= 0 then
+                    a0 := pack_r
+                    a1 = mem64[stack + frame.plen]
+                    invoke _crc32c_pack
+                    t0 = mem64[stack + frame.stored_crc]
+                    if res ~= t0 then
+                        res = ERR_BAD_PACK
+                        goto .done
+                    end
                 end
             end
 
@@ -1734,15 +1757,18 @@ _validate_pack:
                     goto .done
                 end
 
-                // Upfront validation of every GlyphEntry and outline record (Spec 16 §5)
-                a0 := fb_r
-                a1 = mem64[stack + frame.glyphs_off_loc]
-                a2 := tmp_r
-                a3 := tmp2_r
-                a4 = mem64[stack + frame.glyph_cnt]
-                invoke _validate_glyphs_outlines
-                if res ~= OK then
-                    goto .done
+                // Upfront validation of every GlyphEntry and outline record (Spec 16 §5; skipped when trusted != 0)
+                t0 = mem64[stack + frame.trusted]
+                if t0 == 0 then
+                    a0 := fb_r
+                    a1 = mem64[stack + frame.glyphs_off_loc]
+                    a2 := tmp_r
+                    a3 := tmp2_r
+                    a4 = mem64[stack + frame.glyph_cnt]
+                    invoke _validate_glyphs_outlines
+                    if res ~= OK then
+                        goto .done
+                    end
                 end
 
                 // Validate kern section (+76 off, +80 len) — canonical section 4 (optional)
@@ -6113,11 +6139,28 @@ _blit_glyph_linear:
 // ============================================================================
 
 // init(arg0=service, arg1=pack_ptr, arg2=pack_len, arg3=cache_ptr, arg4=cache_cap) -> ret0=err (0=OK)
-// Strictly atomic: validates all inputs & pack structure before mutating any Service state!
+// Strictly atomic: validates all inputs & pack structure (including CRC32C & all glyph outlines) before mutating Service!
 init:
     do
-        let svc_in @ abi.arg0, pack_in @ abi.arg1, plen_in @ abi.arg2, cache_in @ abi.arg3, ccap_in @ abi.arg4
-        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2
+        let a5 @ abi.arg5
+        a5 = 0
+        tail_invoke _init_impl
+    end
+
+// init_trusted(arg0=service, arg1=pack_ptr, arg2=pack_len, arg3=cache_ptr, arg4=cache_cap) -> ret0=err (0=OK)
+// Fast path for OS-sealed RO Slot 4 fonts.glyf VMOs: validates header/directory/face/section bounds, skips CRC32C & outline walks.
+init_trusted:
+    do
+        let a5 @ abi.arg5
+        a5 = 1
+        tail_invoke _init_impl
+    end
+
+// _init_impl(arg0=service, arg1=pack_ptr, arg2=pack_len, arg3=cache_ptr, arg4=cache_cap, arg5=trusted) -> ret0=err (0=OK)
+_init_impl:
+    do
+        let svc_in @ abi.arg0, pack_in @ abi.arg1, plen_in @ abi.arg2, cache_in @ abi.arg3, ccap_in @ abi.arg4, trusted_in @ abi.arg5
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3
         let res @ abi.ret0
         let t0 @ abi.t0, t1 @ abi.t1
 
@@ -6151,6 +6194,7 @@ init:
             a0 := pack
             a1 := plen
             addr_stack @a2, frame.meta
+            a3 := trusted_in
             invoke _validate_pack
             if res ~= OK then
                 goto .done
@@ -6292,6 +6336,8 @@ set_fallback:
             a0 := pack
             a1 := plen
             addr_stack @a2, frame.meta
+            let a3 @ abi.arg3
+            a3 = 0
             invoke _validate_pack
             if res ~= OK then
                 goto .done
