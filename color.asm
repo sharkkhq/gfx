@@ -1065,6 +1065,90 @@ lerp_linear_rgb:
             ret
         end
 
+        // Opaque fast path (a0 == 255 && a1 == 255):
+        // Avoids stack frame and all 4 64-bit divisions.
+        // For l0, l1 in 0..4095 and t in 1..65534, with S = l0*(65535-t) + l1*t:
+        //   (S * 65537 + (1 << 31)) >> 32 == (S + 32767) / 65535 == (255*S + 8355712) / 16711425
+        // bit-exact across the entire domain.
+        t0 := c0_in
+        t0 &= c1_in
+        t0 >>= 24
+        t0 &= 0xFF
+        if t0 == 0xFF then
+            let inv_t @ abi.arg3, s2l_p @ abi.arg4, acc @ abi.arg5
+
+            movi @inv_t, 65535
+            inv_t -= t_in
+            addr @s2l_p, srgb_to_linear12
+
+            // Blue channel (bits 0..7)
+            t0 := c0_in
+            t0 &= 0xFF
+            t0 = mem16[s2l_p + t0 * 2]
+            t1 := c1_in
+            t1 &= 0xFF
+            t1 = mem16[s2l_p + t1 * 2]
+            t0 *= inv_t
+            t1 *= t_in
+            t0 += t1
+            movi @t1, 65537
+            t0 *= t1
+            movi @t1, 0x80000000
+            t0 += t1
+            t0 >>= 32
+            addr @t1, linear12_to_srgb
+            acc = mem8[t1 + t0]
+            movi @t1, 0xFF000000
+            acc |= t1
+
+            // Green channel (bits 8..15)
+            c0_in >>= 8
+            c1_in >>= 8
+            t0 := c0_in
+            t0 &= 0xFF
+            t0 = mem16[s2l_p + t0 * 2]
+            t1 := c1_in
+            t1 &= 0xFF
+            t1 = mem16[s2l_p + t1 * 2]
+            t0 *= inv_t
+            t1 *= t_in
+            t0 += t1
+            movi @t1, 65537
+            t0 *= t1
+            movi @t1, 0x80000000
+            t0 += t1
+            t0 >>= 32
+            addr @t1, linear12_to_srgb
+            t0 = mem8[t1 + t0]
+            t0 <<= 8
+            acc |= t0
+
+            // Red channel (bits 16..23)
+            c0_in >>= 8
+            c1_in >>= 8
+            t0 := c0_in
+            t0 &= 0xFF
+            t0 = mem16[s2l_p + t0 * 2]
+            t1 := c1_in
+            t1 &= 0xFF
+            t1 = mem16[s2l_p + t1 * 2]
+            t0 *= inv_t
+            t1 *= t_in
+            t0 += t1
+            movi @t1, 65537
+            t0 *= t1
+            movi @t1, 0x80000000
+            t0 += t1
+            t0 >>= 32
+            addr @t1, linear12_to_srgb
+            t0 = mem8[t1 + t0]
+            t0 <<= 16
+            acc |= t0
+
+            res:32 := acc:32
+            ret
+        end
+
         frame save abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(s2l: u64, l2s: u64, c0_v: u64, c1_v: u64, w0: u64, w1: u64, w_sum: u64, half_w: u64), align 16
             let w_sum_r @ abi.s0, acc @ abi.s3, ch_shift @ abi.s4, s2l_p @ abi.s5
             let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3
