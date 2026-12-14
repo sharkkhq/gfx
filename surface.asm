@@ -30,6 +30,12 @@ BOX_FLAG_INSET_RIM    = 32  // Pantheon recessed inner perimeter shadow (top=100
 BOX_BEVEL_WIDTH_SHIFT = 6   // bits 6..9: explicit inner bevel thickness in px (0 = auto clamp(b_w, 1, 2))
 BOX_BEVEL_WIDTH_MASK  = 0x3C0
 
+// Phosphor-Bold 16x SSAA traffic-light glyph kinds (draw_traffic_light_glyph)
+TRAFFIC_GLYPH_CLOSE    = 0  // bold × (two perpendicular 45° rounded-cap capsules)
+TRAFFIC_GLYPH_MINIMIZE = 1  // bold − (horizontal rounded-cap capsule)
+TRAFFIC_GLYPH_MAXIMIZE = 2  // bold + (perpendicular horizontal + vertical rounded-cap capsules)
+TRAFFIC_GLYPH_RESTORE  = 3  // bold rounded hollow square
+
 // Rounded / bordered box specification (40 bytes, align 4)
 struct RoundedBoxSpec, layout=c
     x:               i32    // +0   box left coordinate
@@ -226,6 +232,16 @@ contract crossfade_xrgb_rect
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
     stack_max 160
+    stack_net 0
+end
+
+// draw_traffic_light_glyph(surf: *blit.BlitSurface, dx: i32, dy: i32, dot_px: i32, kind: u32, glyph_argb: u32)
+// hydro: function draw_traffic_light_glyph(surf: *blit.BlitSurface, dx: i32, dy: i32, dot_px: i32, kind: u32, glyph_argb: u32)
+contract draw_traffic_light_glyph
+    inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5
+    outputs   none
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 384
     stack_net 0
 end
 
@@ -3996,6 +4012,431 @@ crossfade_xrgb_rect:
                 t1 += 1
                 mem64[stack + frame.py] = t1
                 t0 = mem64[stack + frame.y1]
+            end
+        .ret:
+        end
+        ret
+    end
+
+// draw_traffic_light_glyph(surf: *blit.BlitSurface, dx: i32, dy: i32, dot_px: i32, kind: u32, glyph_argb: u32)
+// Phosphor-Bold 16x supersampled (4x4 stratified SSAA) rounded-cap capsule SDF glyph renderer in Q4 integer math.
+// Guarantees 0.000px centering error at all even & odd dot diameters, clipped to surf clip bounds and strictly
+// inside the 1px outer rim ([1 .. dot_px - 2]), composited in 12-bit linear light via color.blend_linear_over.
+draw_traffic_light_glyph:
+    do
+        let surf_in @ abi.arg0, dx_in @ abi.arg1, dy_in @ abi.arg2
+        let dot_in @ abi.arg3, kind_in @ abi.arg4, argb_in @ abi.arg5
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, a4 @ abi.arg4, a5 @ abi.arg5
+        let res @ abi.ret0, res1 @ abi.ret1
+        let t0 @ abi.t0, t1 @ abi.t1
+
+        if surf_in == 0 then
+            ret
+        end
+
+        // Sign-extend dot_px and guard dot_px >= 6
+        dot_in <<= 32
+        dot_in >>>= 32
+        if dot_in <s 6 then
+            ret
+        end
+
+        // Zero-extend kind and guard kind in 0..3
+        kind_in:32 := kind_in:32
+        if kind_in >u TRAFFIC_GLYPH_RESTORE then
+            ret
+        end
+
+        // Guard glyph_alpha != 0
+        t0 := argb_in
+        t0 >>= 24
+        t0 &= 0xFF
+        if t0 == 0 then
+            ret
+        end
+
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pixels: u64, stride: u64, dx: i64, dy: i64, dot_px: i64, cx_q4: i64, x0: i64, y0: i64, y1: i64, sy: i64, uy_base: i64, glyph_alpha: u64, rgb: u64, rs_q4: i64), align 16
+            let dst_ptr @ abi.s0, sx @ abi.s1, x1_r @ abi.s2
+            let kind_r @ abi.s3, param1 @ abi.s4, param2 @ abi.s5
+
+            mem64[stack + frame.glyph_alpha] = t0
+            movi @t1, 0x00FFFFFF
+            t0 := argb_in
+            t0 &= t1
+            mem64[stack + frame.rgb] = t0
+
+            t0 = mem64[surf_in + blit.BlitSurface.pixels]
+            if t0 == 0 then
+                goto .ret
+            end
+            mem64[stack + frame.pixels] = t0
+
+            t0:32 = mem32[surf_in + blit.BlitSurface.stride_px]
+            if t0 == 0 then
+                goto .ret
+            end
+            mem64[stack + frame.stride] = t0
+
+            // Sign-extend dx, dy and persist dot_px, kind, cx_q4 = dot_px * 8
+            dx_in <<= 32
+            dx_in >>>= 32
+            mem64[stack + frame.dx] = dx_in
+
+            dy_in <<= 32
+            dy_in >>>= 32
+            mem64[stack + frame.dy] = dy_in
+
+            mem64[stack + frame.dot_px] = dot_in
+            kind_r := kind_in
+
+            t0 := dot_in
+            t0 <<= 3
+            mem64[stack + frame.cx_q4] = t0
+
+            // Clip X to [max(0, clip_x0, dx + 1), min(width, clip_x1, dx + dot_px - 1))
+            t0:32 = mem32[surf_in + blit.BlitSurface.clip_x0]
+            t0 <<= 32
+            t0 >>>= 32
+            if t0 <s 0 then
+                t0 = 0
+            end
+            t1 := dx_in
+            t1 += 1
+            if t1 >s t0 then
+                t0 := t1
+            end
+            mem64[stack + frame.x0] = t0
+
+            t1:32 = mem32[surf_in + blit.BlitSurface.clip_x1]
+            t1 <<= 32
+            t1 >>>= 32
+            x1_r:32 = mem32[surf_in + blit.BlitSurface.width]
+            if t1 >s x1_r then
+                t1 := x1_r
+            end
+            x1_r := dx_in
+            x1_r += dot_in
+            x1_r -= 1
+            if x1_r <s t1 then
+                t1 := x1_r
+            end
+            if t0 >=s t1 then
+                goto .ret
+            end
+            x1_r := t1
+
+            // Clip Y to [max(0, clip_y0, dy + 1), min(height, clip_y1, dy + dot_px - 1))
+            t0:32 = mem32[surf_in + blit.BlitSurface.clip_y0]
+            t0 <<= 32
+            t0 >>>= 32
+            if t0 <s 0 then
+                t0 = 0
+            end
+            t1 := dy_in
+            t1 += 1
+            if t1 >s t0 then
+                t0 := t1
+            end
+            mem64[stack + frame.y0] = t0
+
+            t1:32 = mem32[surf_in + blit.BlitSurface.clip_y1]
+            t1 <<= 32
+            t1 >>>= 32
+            param1:32 = mem32[surf_in + blit.BlitSurface.height]
+            if t1 >s param1 then
+                t1 := param1
+            end
+            param1 := dy_in
+            param1 += dot_in
+            param1 -= 1
+            if param1 <s t1 then
+                t1 := param1
+            end
+            if t0 >=s t1 then
+                goto .ret
+            end
+            mem64[stack + frame.y1] = t1
+
+            // Precompute Phosphor-Bold Q4 geometry parameters once for the glyph:
+            //   Kind 0 (Close):    param1 = lim = 2 * ((dot_px * 29) / 10),  param2 = r4_2 = (2 * r_q4)^2
+            //   Kind 1 (Minimize): param1 = L_q4 = (dot_px * 35) / 10,       param2 = r2   = r_q4^2
+            //   Kind 2 (Maximize): param1 = L_q4 = (dot_px * 34) / 10,       param2 = r2   = r_q4^2
+            //   Kind 3 (Restore):  param1 = B_q4 = dot_px * 3,               param2 = rs2  = rs_q4^2, frame.rs_q4 = rs_q4
+            if kind_r == TRAFFIC_GLYPH_RESTORE then
+                t0 = mem64[stack + frame.dot_px]
+                param1 := t0
+                t1 = 3
+                param1 *= t1
+                a0 := t0
+                t1 = 105
+                a0 *= t1
+                a1 = 100
+                invoke math.divide_unsigned_64
+                if res <u 10 then
+                    res = 10
+                end
+                mem64[stack + frame.rs_q4] = res
+                param2 := res
+                param2 *= res
+            else
+                t0 = 0
+                mem64[stack + frame.rs_q4] = t0
+                // r_q4 = max(12, (dot_px * 135) / 100)
+                a0 = mem64[stack + frame.dot_px]
+                t1 = 135
+                a0 *= t1
+                a1 = 100
+                invoke math.divide_unsigned_64
+                if res <u 12 then
+                    res = 12
+                end
+                param2 := res
+                param2 *= res
+
+                a0 = mem64[stack + frame.dot_px]
+                if kind_r == TRAFFIC_GLYPH_CLOSE then
+                    param2 <<= 2
+                    t1 = 29
+                    a0 *= t1
+                    a1 = 10
+                    invoke math.divide_unsigned_64
+                    param1 := res
+                    param1 <<= 1
+                elseif kind_r == TRAFFIC_GLYPH_MINIMIZE then
+                    t1 = 35
+                    a0 *= t1
+                    a1 = 10
+                    invoke math.divide_unsigned_64
+                    param1 := res
+                else
+                    // TRAFFIC_GLYPH_MAXIMIZE
+                    t1 = 34
+                    a0 *= t1
+                    a1 = 10
+                    invoke math.divide_unsigned_64
+                    param1 := res
+                end
+            end
+
+            // Scanline loop over clipped [y0 .. y1)
+            t0 = mem64[stack + frame.y0]
+            mem64[stack + frame.sy] = t0
+            t1 = mem64[stack + frame.y1]
+            while t0 <s t1 do
+                // Compute row start pointer: pixels + (sy * stride + x0) * 4
+                a0 = mem64[stack + frame.stride]
+                a0 *= t0
+                sx = mem64[stack + frame.x0]
+                a0 += sx
+                a0 <<= 2
+                dst_ptr = mem64[stack + frame.pixels]
+                dst_ptr += a0
+
+                // uy_base = (sy - dy) * 16 + 2 - cy_q4
+                a1 = mem64[stack + frame.dy]
+                t0 -= a1
+                t0 <<= 4
+                t0 += 2
+                a1 = mem64[stack + frame.cx_q4]
+                t0 -= a1
+                mem64[stack + frame.uy_base] = t0
+
+                // Pixel loop over clipped [x0 .. x1)
+                while sx <s x1_r do
+                    // ux_base = (sx - dx) * 16 + 2 - cx_q4
+                    a4 := sx
+                    t0 = mem64[stack + frame.dx]
+                    a4 -= t0
+                    a4 <<= 4
+                    a4 += 2
+                    t0 = mem64[stack + frame.cx_q4]
+                    a4 -= t0
+
+                    a3 = mem64[stack + frame.uy_base]
+                    a0 = 0          // hits in 0..16
+                    a1 = 4          // 4 subpixel rows (oy in {2, 6, 10, 14})
+                    while a1 ~= 0 do
+                        a2 = 4      // 4 subpixel cols (ox in {2, 6, 10, 14})
+                        while a2 ~= 0 do
+                            if kind_r == TRAFFIC_GLYPH_CLOSE then
+                                // Diag 1: t1 = clamp(ux + uy, -lim, lim); e1 = (2*ux - t1, 2*uy - t1)
+                                a5 := a4
+                                a5 += a3
+                                t0 = 0
+                                t0 -= param1
+                                if a5 <s t0 then
+                                    a5 := t0
+                                elseif a5 >s param1 then
+                                    a5 := param1
+                                end
+                                t0 := a4
+                                t0 <<= 1
+                                t0 -= a5
+                                t0 *= t0
+                                t1 := a3
+                                t1 <<= 1
+                                t1 -= a5
+                                t1 *= t1
+                                t0 += t1
+                                if t0 <=u param2 then
+                                    a0 += 1
+                                else
+                                    // Diag 2: t2 = clamp(ux - uy, -lim, lim); e2 = (2*ux - t2, 2*uy + t2)
+                                    a5 := a4
+                                    a5 -= a3
+                                    t0 = 0
+                                    t0 -= param1
+                                    if a5 <s t0 then
+                                        a5 := t0
+                                    elseif a5 >s param1 then
+                                        a5 := param1
+                                    end
+                                    t0 := a4
+                                    t0 <<= 1
+                                    t0 -= a5
+                                    t0 *= t0
+                                    t1 := a3
+                                    t1 <<= 1
+                                    t1 += a5
+                                    t1 *= t1
+                                    t0 += t1
+                                    if t0 <=u param2 then
+                                        a0 += 1
+                                    end
+                                end
+                            elseif kind_r == TRAFFIC_GLYPH_MINIMIZE then
+                                // Horizontal rounded-cap capsule: max(0, |ux| - L)^2 + uy^2 <= r^2
+                                t0 := a4
+                                if t0 <s 0 then
+                                    t0 = 0
+                                    t0 -= a4
+                                end
+                                t0 -= param1
+                                if t0 <s 0 then
+                                    t0 = 0
+                                end
+                                t0 *= t0
+                                t1 := a3
+                                t1 *= t1
+                                t0 += t1
+                                if t0 <=u param2 then
+                                    a0 += 1
+                                end
+                            elseif kind_r == TRAFFIC_GLYPH_MAXIMIZE then
+                                // Union of horizontal & vertical rounded-cap capsules
+                                t0 := a4
+                                if t0 <s 0 then
+                                    t0 = 0
+                                    t0 -= a4
+                                end
+                                t0 -= param1
+                                if t0 <s 0 then
+                                    t0 = 0
+                                end
+                                t0 *= t0
+                                t1 := a3
+                                t1 *= t1
+                                t0 += t1
+                                if t0 <=u param2 then
+                                    a0 += 1
+                                else
+                                    t0 := a3
+                                    if t0 <s 0 then
+                                        t0 = 0
+                                        t0 -= a3
+                                    end
+                                    t0 -= param1
+                                    if t0 <s 0 then
+                                        t0 = 0
+                                    end
+                                    t0 *= t0
+                                    t1 := a4
+                                    t1 *= t1
+                                    t0 += t1
+                                    if t0 <=u param2 then
+                                        a0 += 1
+                                    end
+                                end
+                            else
+                                // TRAFFIC_GLYPH_RESTORE: rounded hollow square
+                                t0 := a4
+                                if t0 <s 0 then
+                                    t0 = 0
+                                    t0 -= a4
+                                end
+                                t0 -= param1    // qx = |ux| - B_q4
+                                t1 := a3
+                                if t1 <s 0 then
+                                    t1 = 0
+                                    t1 -= a3
+                                end
+                                t1 -= param1    // qy = |uy| - B_q4
+
+                                a5 = 0
+                                if t0 >s 0 then
+                                    if t1 >s 0 then
+                                        a5 = 1
+                                    end
+                                end
+                                if a5 ~= 0 then
+                                    t0 *= t0
+                                    t1 *= t1
+                                    t0 += t1
+                                    if t0 <=u param2 then
+                                        a0 += 1
+                                    end
+                                else
+                                    if t1 >s t0 then
+                                        t0 := t1
+                                    end
+                                    if t0 <s 0 then
+                                        t1 = 0
+                                        t1 -= t0
+                                        t0 := t1
+                                    end
+                                    a5 = mem64[stack + frame.rs_q4]
+                                    if t0 <=s a5 then
+                                        a0 += 1
+                                    end
+                                end
+                            end
+
+                            a4 += 4
+                            a2 -= 1
+                        end
+                        a4 -= 16
+                        a3 += 4
+                        a1 -= 1
+                    end
+
+                    if a0 ~= 0 then
+                        // a_eff = clamp((glyph_alpha * hits + 8) >> 4, 0, 255)
+                        t0 = mem64[stack + frame.glyph_alpha]
+                        t0 *= a0
+                        t0 += 8
+                        t0 >>= 4
+                        if t0 >u 255 then
+                            t0 = 255
+                        end
+                        if t0 ~= 0 then
+                            t0 <<= 24
+                            a1 = mem64[stack + frame.rgb]
+                            a1 |= t0
+                            a0:32 = mem32[dst_ptr]
+                            a2 = 255
+                            invoke color.blend_linear_over
+                            mem32[dst_ptr] = res:32
+                        end
+                    end
+
+                    dst_ptr += 4
+                    sx += 1
+                end
+
+                t0 = mem64[stack + frame.sy]
+                t0 += 1
+                mem64[stack + frame.sy] = t0
+                t1 = mem64[stack + frame.y1]
             end
         .ret:
         end
