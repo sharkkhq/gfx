@@ -355,7 +355,7 @@ draw_bordered_box_ex:
             ret
         end
 
-        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pixels: u64, dst_ptr: u64, bx: i64, by: i64, stride: u32, x0: u32, y1: u32, py: u32, ry: u32, rx: u32, r_tl: u32, r_tr: u32, r_br: u32, r_bl: u32, fill_top: u32, fill_bot: u32, border_c: u32, mask: u32, hi_c: u32, hi_row: u32, row_fill: u32, row_hi_pre: u32, row_is_opaque: u32, out_h: u32, in_h: u32, c_sides: u32, has_border: u32, box_flags: u32, hi_bot_row: u32, hi_left_col: u32, hi_right_col: u32, hi_bot_c: u32, hi_side_c: u32, border_is_opaque: u32, bevel_px: u32, hi_row_end: u32, hi_left_end: u32, row_hi_bot_pre: u32, row_hi_side_pre: u32, mid_y_start: u32, mid_y_end: u32, left_b_end: u32, right_b_start: u32, bot_b_start: u32), align 16
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pixels: u64, dst_ptr: u64, bx: i64, by: i64, stride: u32, x0: u32, y1: u32, py: u32, ry: u32, rx: u32, r_tl: u32, r_tr: u32, r_br: u32, r_bl: u32, fill_top: u32, fill_bot: u32, border_c: u32, mask: u32, hi_c: u32, hi_row: u32, row_fill: u32, row_hi_pre: u32, row_is_opaque: u32, out_h: u32, in_h: u32, c_sides: u32, has_border: u32, box_flags: u32, hi_bot_row: u32, hi_left_col: u32, hi_right_col: u32, hi_bot_c: u32, hi_side_c: u32, border_is_opaque: u32, bevel_px: u32, hi_row_end: u32, hi_left_end: u32, row_hi_bot_pre: u32, row_hi_side_pre: u32, mid_y_start: u32, mid_y_end: u32, left_b_end: u32, right_b_start: u32, bot_b_start: u32, c_bdr: u32), align 16
             let px @ abi.s0, x1_r @ abi.s1, bw_r @ abi.s2, bh_r @ abi.s3, cur_px @ abi.s4, b_w @ abi.s5
 
             t0 = mem64[surf_in + blit.BlitSurface.pixels]
@@ -1818,43 +1818,125 @@ draw_bordered_box_ex:
                                     invoke color.blend_linear_over
                                     cur_px := res
                                 elseif t0 == 16 then
-                                    // Inner-corner AA straddle (out_h == 16, 0 < in_h < 16): exact disjoint mix of
-                                    // (border over dst) and row_fill weighted by in_h/16
-                                    a0 := cur_px
-                                    a1:32 = mem32[stack + frame.border_c]
-                                    a2 = 255
-                                    invoke color.blend_linear_over
-                                    a0 := res
-                                    t1:32 = mem32[stack + frame.in_h]
-                                    a2 := t1
-                                    a2 <<= 8
-                                    a2 -= t1
-                                    a2 += 8
-                                    a2 >>= 4
+                                    // Inner-corner AA straddle (out_h == 16, 0 < in_h < 16): exact disjoint 16x SSAA mix
+                                    // of (16 - in_h)/16 * over(dst, border_c) + (in_h/16) * over(dst, row_fill).
                                     a1:32 = mem32[stack + frame.row_fill]
-                                    invoke color.blend_linear_over
-                                    cur_px := res
+                                    t0 := a1
+                                    t0 >>= 24
+                                    if t0 == 0 then
+                                        // Transparent fill (border-only rings, window outlines, focus rings):
+                                        // exact inner-arc AA = border_c over dst at cov(16 - in_h).
+                                        t0 = 16
+                                        t0 -= t1
+                                        a2 := t0
+                                        a2 <<= 8
+                                        a2 -= t0
+                                        a2 += 8
+                                        a2 >>= 4
+                                        a0 := cur_px
+                                        a1:32 = mem32[stack + frame.border_c]
+                                        invoke color.blend_linear_over
+                                        cur_px := res
+                                    elseif t0 == 255 then
+                                        // Opaque fill fast path: over(over(dst, border_c, 255), row_fill, cov(in_h))
+                                        a0 := cur_px
+                                        a1:32 = mem32[stack + frame.border_c]
+                                        a2 = 255
+                                        invoke color.blend_linear_over
+                                        a0 := res
+                                        t1:32 = mem32[stack + frame.in_h]
+                                        a2 := t1
+                                        a2 <<= 8
+                                        a2 -= t1
+                                        a2 += 8
+                                        a2 >>= 4
+                                        a1:32 = mem32[stack + frame.row_fill]
+                                        invoke color.blend_linear_over
+                                        cur_px := res
+                                    else
+                                        // Semi-transparent fill: exact disjoint linear-light mix of over(dst, border_c)
+                                        // and over(dst, row_fill) weighted by in_h/16.
+                                        a0 := cur_px
+                                        a1:32 = mem32[stack + frame.border_c]
+                                        a2 = 255
+                                        invoke color.blend_linear_over
+                                        mem32[stack + frame.c_bdr] = res:32
+                                        a0 := cur_px
+                                        a1:32 = mem32[stack + frame.row_fill]
+                                        a2 = 255
+                                        invoke color.blend_linear_over
+                                        a1 := res
+                                        a0:32 = mem32[stack + frame.c_bdr]
+                                        t1:32 = mem32[stack + frame.in_h]
+                                        a2 := t1
+                                        a2 <<= 16
+                                        a2 -= t1
+                                        a2 += 8
+                                        a2 >>= 4
+                                        invoke color.lerp_linear_rgb
+                                        cur_px := res
+                                    end
                                 else
-                                    // Tiny-radius straddle (0 < in_h < out_h < 16): border band then interior fill
-                                    t0 -= t1
-                                    a2 := t0
-                                    a2 <<= 8
-                                    a2 -= t0
-                                    a2 += 8
-                                    a2 >>= 4
-                                    a0 := cur_px
-                                    a1:32 = mem32[stack + frame.border_c]
-                                    invoke color.blend_linear_over
-                                    a0 := res
-                                    t1:32 = mem32[stack + frame.in_h]
-                                    a2 := t1
-                                    a2 <<= 8
-                                    a2 -= t1
-                                    a2 += 8
-                                    a2 >>= 4
+                                    // Tiny-radius straddle (0 < in_h < out_h < 16): exact 3-way disjoint 16x SSAA mix
+                                    // ((16 - out_h)*dst + (out_h - in_h)*over(dst, border) + in_h*over(dst, fill)) / 16
                                     a1:32 = mem32[stack + frame.row_fill]
-                                    invoke color.blend_linear_over
-                                    cur_px := res
+                                    a3 := a1
+                                    a3 >>= 24
+                                    if a3 == 0 then
+                                        // Transparent fill: only border band covers (out_h - in_h)/16
+                                        t0 -= t1
+                                        a2 := t0
+                                        a2 <<= 8
+                                        a2 -= t0
+                                        a2 += 8
+                                        a2 >>= 4
+                                        a0 := cur_px
+                                        a1:32 = mem32[stack + frame.border_c]
+                                        invoke color.blend_linear_over
+                                        cur_px := res
+                                    else
+                                        a0 := cur_px
+                                        a1:32 = mem32[stack + frame.border_c]
+                                        a2 = 255
+                                        invoke color.blend_linear_over
+                                        mem32[stack + frame.c_bdr] = res:32
+                                        a1:32 = mem32[stack + frame.row_fill]
+                                        t0 := a1
+                                        t0 >>= 24
+                                        if t0 == 255 then
+                                            res := a1
+                                        else
+                                            a0 := cur_px
+                                            a2 = 255
+                                            invoke color.blend_linear_over
+                                        end
+                                        // Compute t_in = round(in_h * 65535 / out_h)
+                                        a3 := res
+                                        t1:32 = mem32[stack + frame.in_h]
+                                        a0 := t1
+                                        a0 <<= 16
+                                        a0 -= t1
+                                        a1:32 = mem32[stack + frame.out_h]
+                                        t0 := a1
+                                        t0 >>= 1
+                                        a0 += t0
+                                        invoke math.divide_unsigned_32
+                                        a2 := res
+                                        a0:32 = mem32[stack + frame.c_bdr]
+                                        a1 := a3
+                                        invoke color.lerp_linear_rgb
+                                        // Mix dst and c_cov by out_h / 16
+                                        a1 := res
+                                        a0 := cur_px
+                                        t0:32 = mem32[stack + frame.out_h]
+                                        a2 := t0
+                                        a2 <<= 16
+                                        a2 -= t0
+                                        a2 += 8
+                                        a2 >>= 4
+                                        invoke color.lerp_linear_rgb
+                                        cur_px := res
+                                    end
                                 end
                                 goto .do_highlight
                             end
