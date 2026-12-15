@@ -167,6 +167,19 @@ contract blur_backdrop_linear
     stack_net 0
 end
 
+// blur_gaussian_css(pixels: *u32, width: u32, height: u32, stride_px: u32, sigma_px: u32, scratch_row: *u32)
+// W3C CSS backdrop-filter: blur(sigma) / SVG feGaussianBlur 3-pass separable Gaussian approximation
+// in 12-bit linear light (Kovesi exact odd-box decomposition: (s-1, s-1, s) for s >= 2, (1, 1) for s == 1).
+// Eliminates 2-pass tent cross-streaks while preserving O(W*H) runtime independent of sigma.
+// hydro: function blur_gaussian_css(pixels: *u32, width: u32, height: u32, stride_px: u32, sigma_px: u32, scratch_row: *u32)
+contract blur_gaussian_css
+    inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5
+    outputs   none
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 2432
+    stack_net 0
+end
+
 // draw_elevation_shadow_ex(surf: *blit.BlitSurface, spec: *const ShadowSpecEx)
 // Linear-light multi-layer rounded drop shadow or crisp offset bevel (spread=0), arbitrary RGB color & offset_x.
 // hydro: function draw_elevation_shadow_ex(surf: *blit.BlitSurface, spec: *const ShadowSpecEx)
@@ -2679,6 +2692,101 @@ draw_elevation_tier:
             if t0 ~= 0 then
                 a0 := surf_p
                 invoke draw_elevation_shadow
+            end
+        end
+        ret
+    end
+
+// blur_gaussian_css(arg0=pixels, arg1=width, arg2=height, arg3=stride_px, arg4=sigma_px, arg5=scratch_row)
+// W3C CSS backdrop-filter: blur(sigma) / SVG feGaussianBlur 3-pass separable linear-light Gaussian approximation.
+blur_gaussian_css:
+    do
+        let pix_in @ abi.arg0, w_in @ abi.arg1, h_in @ abi.arg2
+        let str_in @ abi.arg3, sig_in @ abi.arg4, scr_in @ abi.arg5
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, a4 @ abi.arg4, a5 @ abi.arg5
+        let t0 @ abi.t0
+
+        if pix_in == 0 then
+            ret
+        end
+        if scr_in == 0 then
+            ret
+        end
+        w_in:32   := w_in:32
+        h_in:32   := h_in:32
+        str_in:32 := str_in:32
+        sig_in:32 := sig_in:32
+        if w_in == 0 then
+            ret
+        end
+        if h_in == 0 then
+            ret
+        end
+        if str_in <u w_in then
+            ret
+        end
+        if sig_in == 0 then
+            ret
+        end
+        if sig_in >u BLUR_MAX_RADIUS then
+            sig_in = BLUR_MAX_RADIUS
+        end
+
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, align 16
+            let s_pix @ abi.s0, s_w @ abi.s1, s_h @ abi.s2, s_str @ abi.s3, s_sig @ abi.s4, s_scr @ abi.s5
+            s_pix := pix_in
+            s_w   := w_in
+            s_h   := h_in
+            s_str := str_in
+            s_sig := sig_in
+            s_scr := scr_in
+
+            if s_sig == 1 then
+                // sigma = 1px: 2 passes of radius 1 (effective sigma = 1.15px)
+                a0 := s_pix
+                a1 := s_w
+                a2 := s_h
+                a3 := s_str
+                a4 = 1
+                a5 := s_scr
+                invoke blur_backdrop_linear
+
+                a0 := s_pix
+                a1 := s_w
+                a2 := s_h
+                a3 := s_str
+                a4 = 1
+                a5 := s_scr
+                invoke blur_backdrop_linear
+            else
+                // sigma >= 2px: Kovesi exact 3-box Gaussian decomposition: (sigma-1, sigma-1, sigma)
+                t0 := s_sig
+                t0 -= 1
+                a0 := s_pix
+                a1 := s_w
+                a2 := s_h
+                a3 := s_str
+                a4 := t0
+                a5 := s_scr
+                invoke blur_backdrop_linear
+
+                t0 := s_sig
+                t0 -= 1
+                a0 := s_pix
+                a1 := s_w
+                a2 := s_h
+                a3 := s_str
+                a4 := t0
+                a5 := s_scr
+                invoke blur_backdrop_linear
+
+                a0 := s_pix
+                a1 := s_w
+                a2 := s_h
+                a3 := s_str
+                a4 := s_sig
+                a5 := s_scr
+                invoke blur_backdrop_linear
             end
         end
         ret
