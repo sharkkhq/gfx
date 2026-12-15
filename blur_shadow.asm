@@ -14,6 +14,40 @@ import "user/lib/gfx/color.asm" as color
 
 BLUR_MAX_RADIUS = 128
 
+// Canonical Global Elevation Shadow Tiers (shared by Porygon, Wingull, Pelipper, Milotic)
+// Every tier resolves to a calibrated two-layer (soft ambient + crisp grounded contact) linear-light drop shadow.
+SHADOW_TIER_TOOLTIP          = 0    // Contact (1pt, 2pt, 24) + Ambient (2pt,  8pt, 42)
+SHADOW_TIER_FLOATING         = 1    // Contact (1pt, 3pt, 28) + Ambient (3pt, 12pt, 50)
+SHADOW_TIER_POPOVER          = 2    // Contact (1pt, 3pt, 36) + Ambient (5pt, 18pt, 70)
+SHADOW_TIER_WINDOW_UNFOCUSED = 3    // Contact (1pt, 3pt, 28) + Ambient (3pt, 12pt, 50); supports focus_q16 -> FOCUSED
+SHADOW_TIER_WINDOW_FOCUSED   = 4    // Contact (1pt, 4pt, 36) + Ambient (8pt, 26pt, 84)
+SHADOW_TIER_DIALOG           = 5    // Contact (2pt, 4pt, 40) + Ambient (8pt, 24pt, 86)
+
+// Caller-owned global elevation shadow request (36 bytes, align 4)
+struct ElevationSpec, layout=c
+    x:             i32      // +0   caster box left coordinate (px)
+    y:             i32      // +4   caster box top coordinate (px)
+    width:         i32      // +8   caster box width (px)
+    height:        i32      // +12  caster box height (px)
+    corner_radius: i32      // +16  caster outer corner radius (px)
+    tier:          u32      // +20  SHADOW_TIER_* (0..5)
+    scale_q16:     u32      // +24  Q16.16 display scale (65536 = 1x; 0 treated as 1x)
+    alpha_u8:      u32      // +28  overall opacity multiplier (0..255; 255 = full strength)
+    focus_q16:     u32      // +32  optional 0..65536 focus interpolation (WINDOW_UNFOCUSED -> WINDOW_FOCUSED)
+end
+
+assert ElevationSpec.SIZE          == 36
+assert ElevationSpec.ALIGN         == 4
+assert ElevationSpec.x             == 0
+assert ElevationSpec.y             == 4
+assert ElevationSpec.width         == 8
+assert ElevationSpec.height        == 12
+assert ElevationSpec.corner_radius == 16
+assert ElevationSpec.tier          == 20
+assert ElevationSpec.scale_q16     == 24
+assert ElevationSpec.alpha_u8      == 28
+assert ElevationSpec.focus_q16     == 32
+
 // Soft rounded elevation drop shadow specification (32 bytes, align 4)
 struct ShadowSpec, layout=c
     x:             i32      // +0   caster box left coordinate
@@ -152,6 +186,29 @@ contract draw_elevation_shadow
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
     stack_max 704
+    stack_net 0
+end
+
+// resolve_elevation_layers(spec: *const ElevationSpec, out_ambient: *ShadowSpec, out_contact: *ShadowSpec)
+// Resolves one canonical global elevation tier (0..5) into DPI-scaled ambient + contact ShadowSpec layers.
+// For SHADOW_TIER_WINDOW_UNFOCUSED, spec.focus_q16 (0..65536) smoothly interpolates toward SHADOW_TIER_WINDOW_FOCUSED.
+// hydro: function resolve_elevation_layers(spec: *const ElevationSpec, out_ambient: *ShadowSpec, out_contact: *ShadowSpec)
+contract resolve_elevation_layers
+    inputs    abi.arg0, abi.arg1, abi.arg2
+    outputs   none
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 128
+    stack_net 0
+end
+
+// draw_elevation_tier(surf: *blit.BlitSurface, spec: *const ElevationSpec)
+// Renders the canonical two-layer (ambient + contact) global desktop elevation shadow onto a BlitSurface.
+// hydro: function draw_elevation_tier(surf: *blit.BlitSurface, spec: *const ElevationSpec)
+contract draw_elevation_tier
+    inputs    abi.arg0, abi.arg1
+    outputs   none
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 832
     stack_net 0
 end
 
@@ -2338,6 +2395,291 @@ draw_elevation_shadow_ex:
                 t0 = mem64[stack + frame.y1]
             end
         .ret:
+        end
+        ret
+    end
+
+// resolve_elevation_layers(arg0=spec:*ElevationSpec, arg1=out_ambient:*ShadowSpec, arg2=out_contact:*ShadowSpec)
+// Resolves one canonical global elevation tier (0..5) into DPI-scaled ambient + contact ShadowSpec layers.
+resolve_elevation_layers:
+    do
+        let spec_in @ abi.arg0, amb_in @ abi.arg1, con_in @ abi.arg2
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, a4 @ abi.arg4, a5 @ abi.arg5
+        let res @ abi.ret0, res1 @ abi.ret1
+        let t0 @ abi.t0, t1 @ abi.t1
+
+        if spec_in == 0 then
+            ret
+        end
+        if amb_in == 0 then
+            ret
+        end
+        if con_in == 0 then
+            ret
+        end
+
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, align 16
+            let spec_p @ abi.s0, amb_p @ abi.s1, con_p @ abi.s2
+            let sc_q @ abi.s3, alpha_m @ abi.s4, focus_q @ abi.s5
+
+            spec_p := spec_in
+            amb_p  := amb_in
+            con_p  := con_in
+
+            // Copy shared caster geometry (x, y, width, height, corner_radius) to both layers
+            t0:32 = mem32[spec_p + ElevationSpec.x]
+            mem32[amb_p + ShadowSpec.x] = t0:32
+            mem32[con_p + ShadowSpec.x] = t0:32
+            t0:32 = mem32[spec_p + ElevationSpec.y]
+            mem32[amb_p + ShadowSpec.y] = t0:32
+            mem32[con_p + ShadowSpec.y] = t0:32
+            t0:32 = mem32[spec_p + ElevationSpec.width]
+            mem32[amb_p + ShadowSpec.width] = t0:32
+            mem32[con_p + ShadowSpec.width] = t0:32
+            t0:32 = mem32[spec_p + ElevationSpec.height]
+            mem32[amb_p + ShadowSpec.height] = t0:32
+            mem32[con_p + ShadowSpec.height] = t0:32
+            t0:32 = mem32[spec_p + ElevationSpec.corner_radius]
+            mem32[amb_p + ShadowSpec.corner_radius] = t0:32
+            mem32[con_p + ShadowSpec.corner_radius] = t0:32
+
+            sc_q:32 = mem32[spec_p + ElevationSpec.scale_q16]
+            if sc_q == 0 then
+                movi @sc_q, math.SCALE_ONE
+            end
+
+            alpha_m:32 = mem32[spec_p + ElevationSpec.alpha_u8]
+            if alpha_m >u 255 then
+                alpha_m = 255
+            end
+
+            focus_q = 0
+            a5:32 = mem32[spec_p + ElevationSpec.tier]
+            if a5 == SHADOW_TIER_WINDOW_UNFOCUSED then
+                focus_q:32 = mem32[spec_p + ElevationSpec.focus_q16]
+                movi @t0, math.SCALE_ONE
+                if focus_q >=u t0 then
+                    a5 = SHADOW_TIER_WINDOW_FOCUSED
+                    focus_q = 0
+                end
+            end
+
+            // Select canonical preset table:
+            //   a2 = amb_oy_pt, a3 = amb_sp_pt, a4 = amb_alpha
+            //   contact raw logical presets stored directly into con_p temporarily
+            if a5 == SHADOW_TIER_TOOLTIP then
+                a2 = 2
+                a3 = 8
+                a4 = 42
+                t0 = 1
+                mem32[con_p + ShadowSpec.offset_y] = t0:32
+                t0 = 2
+                mem32[con_p + ShadowSpec.spread]   = t0:32
+                t0 = 24
+                mem32[con_p + ShadowSpec.alpha]    = t0:32
+            elseif a5 == SHADOW_TIER_FLOATING then
+                a2 = 3
+                a3 = 12
+                a4 = 50
+                t0 = 1
+                mem32[con_p + ShadowSpec.offset_y] = t0:32
+                t0 = 3
+                mem32[con_p + ShadowSpec.spread]   = t0:32
+                t0 = 28
+                mem32[con_p + ShadowSpec.alpha]    = t0:32
+            elseif a5 == SHADOW_TIER_POPOVER then
+                a2 = 5
+                a3 = 18
+                a4 = 70
+                t0 = 1
+                mem32[con_p + ShadowSpec.offset_y] = t0:32
+                t0 = 3
+                mem32[con_p + ShadowSpec.spread]   = t0:32
+                t0 = 36
+                mem32[con_p + ShadowSpec.alpha]    = t0:32
+            elseif a5 == SHADOW_TIER_WINDOW_UNFOCUSED then
+                a2 = 3
+                a3 = 12
+                a4 = 50
+                t0 = 1
+                mem32[con_p + ShadowSpec.offset_y] = t0:32
+                t0 = 3
+                mem32[con_p + ShadowSpec.spread]   = t0:32
+                t0 = 28
+                mem32[con_p + ShadowSpec.alpha]    = t0:32
+            elseif a5 == SHADOW_TIER_WINDOW_FOCUSED then
+                a2 = 8
+                a3 = 26
+                a4 = 84
+                t0 = 1
+                mem32[con_p + ShadowSpec.offset_y] = t0:32
+                t0 = 4
+                mem32[con_p + ShadowSpec.spread]   = t0:32
+                t0 = 36
+                mem32[con_p + ShadowSpec.alpha]    = t0:32
+            else
+                // SHADOW_TIER_DIALOG (and safe fallback for any unknown tier)
+                a2 = 8
+                a3 = 24
+                a4 = 86
+                t0 = 2
+                mem32[con_p + ShadowSpec.offset_y] = t0:32
+                t0 = 4
+                mem32[con_p + ShadowSpec.spread]   = t0:32
+                t0 = 40
+                mem32[con_p + ShadowSpec.alpha]    = t0:32
+            end
+
+            // Scale ambient offset_y
+            a0 := a2
+            a1 := sc_q
+            invoke math.scale_q16_min1
+            if focus_q ~= 0 then
+                a5 := res
+                a0 = 8
+                a1 := sc_q
+                invoke math.scale_q16_min1
+                if res >u a5 then
+                    res -= a5
+                    res *= focus_q
+                    movi @t0, 32768
+                    res += t0
+                    res >>= 16
+                    res += a5
+                else
+                    res := a5
+                end
+            end
+            mem32[amb_p + ShadowSpec.offset_y] = res:32
+
+            // Scale ambient spread
+            a0 := a3
+            a1 := sc_q
+            invoke math.scale_q16_min1
+            if focus_q ~= 0 then
+                a5 := res
+                a0 = 26
+                a1 := sc_q
+                invoke math.scale_q16_min1
+                if res >u a5 then
+                    res -= a5
+                    res *= focus_q
+                    movi @t0, 32768
+                    res += t0
+                    res >>= 16
+                    res += a5
+                else
+                    res := a5
+                end
+            end
+            mem32[amb_p + ShadowSpec.spread] = res:32
+
+            // Compute ambient alpha (interpolated by focus_q if active, then scaled by alpha_m / 255)
+            t0 := a4
+            if focus_q ~= 0 then
+                t1 = 84
+                t1 -= t0
+                t1 *= focus_q
+                movi @a0, 32768
+                t1 += a0
+                t1 >>= 16
+                t0 += t1
+            end
+            t0 *= alpha_m
+            t0 += 128
+            t1 := t0
+            t1 >>= 8
+            t0 += t1
+            t0 >>= 8
+            mem32[amb_p + ShadowSpec.alpha] = t0:32
+
+            // Scale contact offset_y (WINDOW_UNFOCUSED & WINDOW_FOCUSED both use 1pt)
+            a0:32 = mem32[con_p + ShadowSpec.offset_y]
+            a1 := sc_q
+            invoke math.scale_q16_min1
+            mem32[con_p + ShadowSpec.offset_y] = res:32
+
+            // Scale contact spread
+            a0:32 = mem32[con_p + ShadowSpec.spread]
+            a1 := sc_q
+            invoke math.scale_q16_min1
+            if focus_q ~= 0 then
+                a5 := res
+                a0 = 4
+                a1 := sc_q
+                invoke math.scale_q16_min1
+                if res >u a5 then
+                    res -= a5
+                    res *= focus_q
+                    movi @t0, 32768
+                    res += t0
+                    res >>= 16
+                    res += a5
+                else
+                    res := a5
+                end
+            end
+            mem32[con_p + ShadowSpec.spread] = res:32
+
+            // Compute contact alpha
+            t0:32 = mem32[con_p + ShadowSpec.alpha]
+            if focus_q ~= 0 then
+                t1 = 36
+                t1 -= t0
+                t1 *= focus_q
+                movi @a0, 32768
+                t1 += a0
+                t1 >>= 16
+                t0 += t1
+            end
+            t0 *= alpha_m
+            t0 += 128
+            t1 := t0
+            t1 >>= 8
+            t0 += t1
+            t0 >>= 8
+            mem32[con_p + ShadowSpec.alpha] = t0:32
+        end
+        ret
+    end
+
+// draw_elevation_tier(arg0=surf:*BlitSurface, arg1=spec:*ElevationSpec)
+// Renders the canonical two-layer (soft ambient + crisp contact) global elevation shadow onto surf.
+draw_elevation_tier:
+    do
+        let surf_in @ abi.arg0, spec_in @ abi.arg1
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2
+        let t0 @ abi.t0
+
+        if surf_in == 0 then
+            ret
+        end
+        if spec_in == 0 then
+            ret
+        end
+
+        frame save abi.lr, abi.s0, locals(amb: u8[ShadowSpec.SIZE], con: u8[ShadowSpec.SIZE]), align 16
+            let surf_p @ abi.s0
+            surf_p := surf_in
+
+            a0 := spec_in
+            addr_stack @a1, frame.amb
+            addr_stack @a2, frame.con
+            invoke resolve_elevation_layers
+
+            addr_stack @a1, frame.amb
+            t0:32 = mem32[a1 + ShadowSpec.alpha]
+            if t0 ~= 0 then
+                a0 := surf_p
+                invoke draw_elevation_shadow
+            end
+
+            addr_stack @a1, frame.con
+            t0:32 = mem32[a1 + ShadowSpec.alpha]
+            if t0 ~= 0 then
+                a0 := surf_p
+                invoke draw_elevation_shadow
+            end
         end
         ret
     end
