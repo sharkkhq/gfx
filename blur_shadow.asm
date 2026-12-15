@@ -116,6 +116,121 @@ assert BlurBandSpec.height    == 12
 assert BlurBandSpec.stride_px == 16
 assert BlurBandSpec.radius    == 20
 
+// Downsampled CSS Gaussian blur flags
+BLUR_FLAG_OPAQUE = 1    // Skip alpha premul/unpremul, force output A = 0xFF
+
+// Downsampled Gaussian pyramid plan (24 bytes, align 4)
+struct BlurPyramidPlan, layout=c
+    shift_d: u32        // +0   downsample shift (0..5; D = 1 << shift_d)
+    r1:      u32        // +4   pass 1 box radius in coarse texels
+    r2:      u32        // +8   pass 2 box radius in coarse texels
+    r3:      u32        // +12  pass 3 box radius in coarse texels
+    dw:      u32        // +16  coarse width  = ceil(box_w / D)
+    dh:      u32        // +20  coarse height = ceil(box_h / D)
+end
+
+assert BlurPyramidPlan.SIZE    == 24
+assert BlurPyramidPlan.ALIGN   == 4
+assert BlurPyramidPlan.shift_d == 0
+assert BlurPyramidPlan.r1      == 4
+assert BlurPyramidPlan.r2      == 8
+assert BlurPyramidPlan.r3      == 12
+assert BlurPyramidPlan.dw      == 16
+assert BlurPyramidPlan.dh      == 20
+
+// Linear12 downsample descriptor (32 bytes, align 8)
+struct BlurDownsampleSpec, layout=c
+    dst_lin12: u64      // +0   *u16 (dw * dh * 4 u16s: R, G, B, A in 0..4095)
+    box_x0:    i32      // +8   source box left (px)
+    box_y0:    i32      // +12  source box top (px)
+    box_w:     u32      // +16  source box width (px)
+    box_h:     u32      // +20  source box height (px)
+    shift_d:   u32      // +24  downsample shift (0..5; D = 1 << shift_d)
+    flags:     u32      // +28  bit 0 = BLUR_FLAG_OPAQUE
+end
+
+assert BlurDownsampleSpec.SIZE      == 32
+assert BlurDownsampleSpec.ALIGN     == 8
+assert BlurDownsampleSpec.dst_lin12 == 0
+assert BlurDownsampleSpec.box_x0    == 8
+assert BlurDownsampleSpec.box_y0    == 12
+assert BlurDownsampleSpec.box_w     == 16
+assert BlurDownsampleSpec.box_h     == 20
+assert BlurDownsampleSpec.shift_d   == 24
+assert BlurDownsampleSpec.flags     == 28
+
+// Bilinear linear12 -> sRGB upsample + analytic SDF rounded-corner clip descriptor (56 bytes, align 8)
+struct BlurUpsampleSpec, layout=c
+    src_lin12: u64      // +0   *const u16 (dw * dh * 4 u16s: R, G, B, A in 0..4095)
+    dw:        u32      // +8   coarse width (texels)
+    dh:        u32      // +12  coarse height (texels)
+    shift_d:   u32      // +16  downsample shift (0..5)
+    flags:     u32      // +20  bit 0 = BLUR_FLAG_OPAQUE
+    box_x0:    i32      // +24  unclipped rounded-rect left (px)
+    box_y0:    i32      // +28  unclipped rounded-rect top (px)
+    box_w:     i32      // +32  unclipped rounded-rect width (px)
+    box_h:     i32      // +36  unclipped rounded-rect height (px)
+    r_tl:      u32      // +40  top-left corner radius (px)
+    r_tr:      u32      // +44  top-right corner radius (px)
+    r_br:      u32      // +48  bottom-right corner radius (px)
+    r_bl:      u32      // +52  bottom-left corner radius (px)
+end
+
+assert BlurUpsampleSpec.SIZE      == 56
+assert BlurUpsampleSpec.ALIGN     == 8
+assert BlurUpsampleSpec.src_lin12 == 0
+assert BlurUpsampleSpec.dw        == 8
+assert BlurUpsampleSpec.dh        == 12
+assert BlurUpsampleSpec.shift_d   == 16
+assert BlurUpsampleSpec.flags     == 20
+assert BlurUpsampleSpec.box_x0    == 24
+assert BlurUpsampleSpec.box_y0    == 28
+assert BlurUpsampleSpec.box_w     == 32
+assert BlurUpsampleSpec.box_h     == 36
+assert BlurUpsampleSpec.r_tl      == 40
+assert BlurUpsampleSpec.r_tr      == 44
+assert BlurUpsampleSpec.r_br      == 48
+assert BlurUpsampleSpec.r_bl      == 52
+
+// Full CSS Gaussian blur rect descriptor (72 bytes, align 8)
+struct BlurGaussRectSpec, layout=c
+    box_x0:        i32  // +0   unclipped rounded-rect left (px)
+    box_y0:        i32  // +4   unclipped rounded-rect top (px)
+    box_w:         i32  // +8   unclipped rounded-rect width (px)
+    box_h:         i32  // +12  unclipped rounded-rect height (px)
+    r_tl:          u32  // +16  top-left corner radius (px)
+    r_tr:          u32  // +20  top-right corner radius (px)
+    r_br:          u32  // +24  bottom-right corner radius (px)
+    r_bl:          u32  // +28  bottom-left corner radius (px)
+    sigma_px:      u32  // +32  CSS blur standard deviation in pixels
+    flags:         u32  // +36  bit 0 = BLUR_FLAG_OPAQUE
+    scratch_ptr:   u64  // +40  caller-owned scratch buffer pointer
+    scratch_bytes: u64  // +48  caller-owned scratch buffer capacity in bytes
+    src_x0:        i32  // +56  optional source rect left (when src_w != 0)
+    src_y0:        i32  // +60  optional source rect top (when src_w != 0)
+    src_w:         u32  // +64  optional source rect width (0 -> defaults to box_*)
+    src_h:         u32  // +68  optional source rect height (0 -> defaults to box_*)
+end
+
+assert BlurGaussRectSpec.SIZE          == 72
+assert BlurGaussRectSpec.ALIGN         == 8
+assert BlurGaussRectSpec.box_x0        == 0
+assert BlurGaussRectSpec.box_y0        == 4
+assert BlurGaussRectSpec.box_w         == 8
+assert BlurGaussRectSpec.box_h         == 12
+assert BlurGaussRectSpec.r_tl          == 16
+assert BlurGaussRectSpec.r_tr          == 20
+assert BlurGaussRectSpec.r_br          == 24
+assert BlurGaussRectSpec.r_bl          == 28
+assert BlurGaussRectSpec.sigma_px      == 32
+assert BlurGaussRectSpec.flags         == 36
+assert BlurGaussRectSpec.scratch_ptr   == 40
+assert BlurGaussRectSpec.scratch_bytes == 48
+assert BlurGaussRectSpec.src_x0        == 56
+assert BlurGaussRectSpec.src_y0        == 60
+assert BlurGaussRectSpec.src_w         == 64
+assert BlurGaussRectSpec.src_h         == 68
+
 // ============================================================================
 // Machine-Checked Routine Contracts
 // ============================================================================
@@ -151,7 +266,7 @@ contract blur_backdrop_linear_vert_band
     inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
-    stack_max 2176
+    stack_max 2240
     stack_net 0
 end
 
@@ -163,7 +278,7 @@ contract blur_backdrop_linear
     inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
-    stack_max 2304
+    stack_max 2368
     stack_net 0
 end
 
@@ -176,7 +291,7 @@ contract blur_gaussian_css
     inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
-    stack_max 2432
+    stack_max 2496
     stack_net 0
 end
 
@@ -222,6 +337,70 @@ contract draw_elevation_tier
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
     stack_max 832
+    stack_net 0
+end
+
+// Internal helper: _blur_solve_radii(sigma_px: u64, shift_d: u64) -> radii_packed: u64 (r1 | r2<<8 | r3<<16)
+contract _blur_solve_radii
+    inputs    abi.arg0, abi.arg1
+    outputs   abi.ret0
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 128
+    stack_net 0
+end
+
+// blur_plan_pyramid(box_w: u32, box_h: u32, sigma_px: u32, out_plan: *BlurPyramidPlan)
+// Pure integer planner choosing downsample shift (0..5) and variance-compensated 3-pass box radii.
+// hydro: function blur_plan_pyramid(box_w: u32, box_h: u32, sigma_px: u32, out_plan: *BlurPyramidPlan)
+contract blur_plan_pyramid
+    inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3
+    outputs   none
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 192
+    stack_net 0
+end
+
+// blur_downsample_lin12(surf: *const blit.BlitSurface, spec: *const BlurDownsampleSpec)
+// Replicate-clamped box downsample from sRGB ARGB8888 surface to premultiplied 12-bit linear u16[4].
+// hydro: function blur_downsample_lin12(surf: *const blit.BlitSurface, spec: *const BlurDownsampleSpec)
+contract blur_downsample_lin12
+    inputs    abi.arg0, abi.arg1
+    outputs   none
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 256
+    stack_net 0
+end
+
+// blur_lin12_3pass(buf_u16x4: *u16, dw: u32, dh: u32, radii_packed: u32, scratch_row: *u64)
+// 3-pass separable H+V sliding-window box blur directly in 12-bit linear u16[4] (0 LUT lookups).
+// hydro: function blur_lin12_3pass(buf_u16x4: *u16, dw: u32, dh: u32, radii_packed: u32, scratch_row: *u64)
+contract blur_lin12_3pass
+    inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4
+    outputs   none
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 256
+    stack_net 0
+end
+
+// blur_upsample_lin12(surf: *blit.BlitSurface, spec: *const BlurUpsampleSpec)
+// Half-texel bilinear linear12 -> sRGB upsample with analytic SDF rounded-corner AA clipping.
+// hydro: function blur_upsample_lin12(surf: *blit.BlitSurface, spec: *const BlurUpsampleSpec)
+contract blur_upsample_lin12
+    inputs    abi.arg0, abi.arg1
+    outputs   none
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 576
+    stack_net 0
+end
+
+// blur_gaussian_css_rect(surf: *blit.BlitSurface, spec: *const BlurGaussRectSpec)
+// Re-entrant, zero-cap downsampled 12-bit linear CSS Gaussian blur with rounded-corner AA.
+// hydro: function blur_gaussian_css_rect(surf: *blit.BlitSurface, spec: *const BlurGaussRectSpec)
+contract blur_gaussian_css_rect
+    inputs    abi.arg0, abi.arg1
+    outputs   none
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 960
     stack_net 0
 end
 
@@ -796,16 +975,13 @@ blur_backdrop_linear_horiz_band:
                 idx_r = 0
                 a3 = mem64[stack + frame.width]
                 while idx_r <u a3 do
-                    // Encode linear12 averages back to sRGB (alpha = 0xFF)
+                    // Encode linear12 averages back to sRGB (alpha = 0xFF; provably <= 4095 for all rad <= 128)
                     movi @t1, 0xFF000000
 
                     a0 := acc_b
                     a0 *= recip_r
                     a0 += half_r
                     a0 >>= 32
-                    if a0 >u 4095 then
-                        a0 = 4095
-                    end
                     t0 = mem8[l2s_r + a0]
                     t1 |= t0
 
@@ -813,9 +989,6 @@ blur_backdrop_linear_horiz_band:
                     a0 *= recip_r
                     a0 += half_r
                     a0 >>= 32
-                    if a0 >u 4095 then
-                        a0 = 4095
-                    end
                     t0 = mem8[l2s_r + a0]
                     t0 <<= 8
                     t1 |= t0
@@ -824,9 +997,6 @@ blur_backdrop_linear_horiz_band:
                     a0 *= recip_r
                     a0 += half_r
                     a0 >>= 32
-                    if a0 >u 4095 then
-                        a0 = 4095
-                    end
                     t0 = mem8[l2s_r + a0]
                     t0 <<= 16
                     t1 |= t0
@@ -950,7 +1120,7 @@ blur_backdrop_linear_vert_band:
             ret
         end
 
-        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pixels: u64, height: u64, stride_b: u64, rad: u64, scratch: u64, outer: u64, x_end: u64, last_idx: u64, strip_base: u64, tile_w: u64, y_idx: u64, slot: u64, acc: u32[64], ring: u32[384]), align 16
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pixels: u64, height: u64, stride_b: u64, rad: u64, scratch: u64, outer: u64, x_end: u64, last_idx: u64, strip_base: u64, tile_w: u64, y_idx: u64, slot: u64, acc: u32[64], out_row: u32[16], ring: u32[384]), align 16
             let acc_r @ abi.s0, acc_g @ abi.s1, acc_b @ abi.s2
             let recip_r @ abi.s3, half_r @ abi.s4, idx_r @ abi.s5
 
@@ -1130,21 +1300,19 @@ blur_backdrop_linear_vert_band:
                         addr_stack @acc_b, frame.ring
                         acc_b += a1
 
-                        // Inner column loop c = 0 .. tile_w - 1
+                        // Inner column loop c = 0 .. tile_w - 1 (branch-free: y >= rad hoisted out below)
                         a3 = mem64[stack + frame.tile_w]
                         addr_stack @a1, frame.acc
+                        addr_stack @a2, frame.out_row
                         idx_r = 0
                         while idx_r <u a3 do
                             movi @t1, 0xFF000000
 
-                            // Encode B
+                            // Encode B (provably <= 4095 for all rad <= 128)
                             a0:32 = mem32[a1]
                             a0 *= recip_r
                             a0 += half_r
                             a0 >>= 32
-                            if a0 >u 4095 then
-                                a0 = 4095
-                            end
                             t0 = mem8[l2s_r + a0]
                             t1 |= t0
 
@@ -1153,9 +1321,6 @@ blur_backdrop_linear_vert_band:
                             a0 *= recip_r
                             a0 += half_r
                             a0 >>= 32
-                            if a0 >u 4095 then
-                                a0 = 4095
-                            end
                             t0 = mem8[l2s_r + a0]
                             t0 <<= 8
                             t1 |= t0
@@ -1165,15 +1330,12 @@ blur_backdrop_linear_vert_band:
                             a0 *= recip_r
                             a0 += half_r
                             a0 >>= 32
-                            if a0 >u 4095 then
-                                a0 = 4095
-                            end
                             t0 = mem8[l2s_r + a0]
                             t0 <<= 16
                             t1 |= t0
 
-                            // Preserve out_px in a2 while updating acc from untouched top_row & bot_row
-                            a2 := t1
+                            // Stage encoded pixel into out_row[c]
+                            mem32[a2 + idx_r * 4] = t1:32
 
                             // Subtract top_row[c]
                             t1:32 = mem32[acc_r + idx_r * 4]
@@ -1225,17 +1387,29 @@ blur_backdrop_linear_vert_band:
                             a0 += t0
                             mem32[a1 + 8] = a0:32
 
-                            // Once y >= rad, top_row_ptr == pixels[y - rad] is no longer needed: flush delayed ring slot
-                            t0 = mem64[stack + frame.y_idx]
-                            t1 = mem64[stack + frame.rad]
-                            if t0 >=u t1 then
-                                a0:32 = mem32[acc_b + idx_r * 4]
-                                mem32[acc_r + idx_r * 4] = a0:32
-                            end
-                            mem32[acc_b + idx_r * 4] = a2:32
-
                             a1 += 16
                             idx_r += 1
+                        end
+
+                        // Hoisted ring flush: once y >= rad, flush ring[slot] -> top_row and store out_row -> ring[slot]
+                        t0 = mem64[stack + frame.y_idx]
+                        t1 = mem64[stack + frame.rad]
+                        if t0 >=u t1 then
+                            idx_r = 0
+                            while idx_r <u a3 do
+                                a0:32 = mem32[acc_b + idx_r * 4]
+                                mem32[acc_r + idx_r * 4] = a0:32
+                                a0:32 = mem32[a2 + idx_r * 4]
+                                mem32[acc_b + idx_r * 4] = a0:32
+                                idx_r += 1
+                            end
+                        else
+                            idx_r = 0
+                            while idx_r <u a3 do
+                                a0:32 = mem32[a2 + idx_r * 4]
+                                mem32[acc_b + idx_r * 4] = a0:32
+                                idx_r += 1
+                            end
                         end
 
                         // Advance slot = (slot + 1) % rad
@@ -1367,9 +1541,6 @@ blur_backdrop_linear_vert_band:
                         a0 *= recip_r
                         a0 += half_r
                         a0 >>= 32
-                        if a0 >u 4095 then
-                            a0 = 4095
-                        end
                         t0 = mem8[l2s_r + a0]
                         t1 |= t0
 
@@ -1377,9 +1548,6 @@ blur_backdrop_linear_vert_band:
                         a0 *= recip_r
                         a0 += half_r
                         a0 >>= 32
-                        if a0 >u 4095 then
-                            a0 = 4095
-                        end
                         t0 = mem8[l2s_r + a0]
                         t0 <<= 8
                         t1 |= t0
@@ -1388,9 +1556,6 @@ blur_backdrop_linear_vert_band:
                         a0 *= recip_r
                         a0 += half_r
                         a0 >>= 32
-                        if a0 >u 4095 then
-                            a0 = 4095
-                        end
                         t0 = mem8[l2s_r + a0]
                         t0 <<= 16
                         t1 |= t0
@@ -2787,6 +2952,2630 @@ blur_gaussian_css:
                 a4 := s_sig
                 a5 := s_scr
                 invoke blur_backdrop_linear
+            end
+        end
+        ret
+    end
+
+// ============================================================================
+// Downsampled 12-Bit Linear-Light CSS Gaussian Blur Pyramid
+// ============================================================================
+
+// _blur_solve_radii(arg0=sigma_px, arg1=shift_d) -> ret0 = r1 | (r2 << 8) | (r3 << 16)
+// Computes variance-compensated mixed odd-box radii (r1 <= r2 <= r3, each 0..255) minimizing:
+//   |4 * D^2 * ((3 - k) * r * (r + 1) + k * (r + 1) * (r + 2)) - 3 * (4 * sigma^2 - (D^2 - 1))|
+// Special case: sigma == 1 and shift_d == 0 -> (0, 1, 1).
+_blur_solve_radii:
+    do
+        let sig_in @ abi.arg0, sh_in @ abi.arg1
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3
+        let res @ abi.ret0
+        let t0 @ abi.t0, t1 @ abi.t1
+
+        if sig_in == 0 then
+            res = 0
+            ret
+        end
+        if sig_in == 1 then
+            if sh_in == 0 then
+                // (0, 1, 1): r1=0, r2=1, r3=1
+                movi @res, 0x00010100
+                ret
+            end
+        end
+
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, align 16
+            let d2_r @ abi.s0, target_r @ abi.s1, cur_r @ abi.s2
+            let best_err @ abi.s3, best_r @ abi.s4, best_k @ abi.s5
+
+            // Preserve sig_in before invoke (ret0 aliases arg0 on aapcs64)
+            target_r := sig_in
+
+            // D^2 = 1 << (2 * shift_d)
+            a0 = 1
+            a1 := sh_in
+            a1 <<= 1
+            invoke math.shift_left_var_64
+            d2_r := res
+
+            // rhs_inner = 4 * sigma^2 - (D^2 - 1); clamp <= 0 -> radii (0, 0, 0)
+            t0 := target_r
+            t0 *= target_r
+            t0 <<= 2
+            t1 := d2_r
+            t1 -= 1
+            if t0 <=u t1 then
+                res = 0
+            else
+                t0 -= t1
+                // target = 3 * (4 * sigma^2 - (D^2 - 1))
+                target_r := t0
+                target_r += t0
+                target_r += t0
+
+                // Seed cur_r near floor(sqrt(target / (12 * D^2))) - 1
+                a1 := d2_r
+                t1 = 12
+                a1 *= t1
+                a0 := target_r
+                invoke math.divide_unsigned_64
+                a0 := res
+                invoke math.isqrt_64
+                cur_r := res
+                if cur_r >u 0 then
+                    cur_r -= 1
+                end
+                if cur_r >u 255 then
+                    cur_r = 255
+                end
+
+                // Scale factor 4 * D^2 in d2_r
+                d2_r <<= 2
+
+                movi @best_err, 0x7FFFFFFFFFFFFFFF
+                best_r = 0
+                best_k = 0
+
+                // Scan monotonically increasing (r, k) pairs until 4*D^2*S > target (max ~6 steps)
+                a2 = 1
+                while a2 ~= 0 do
+                    // k = 0, 1, 2; S = (r + 1) * (3 * r + 2 * k)
+                    a3 = 0
+                    while a3 <u 3 do
+                        t0 := cur_r
+                        t0 += cur_r
+                        t0 += cur_r
+                        t1 := a3
+                        t1 <<= 1
+                        t0 += t1
+                        t1 := cur_r
+                        t1 += 1
+                        t0 *= t1
+                        t0 *= d2_r
+
+                        if t0 >=u target_r then
+                            t1 := t0
+                            t1 -= target_r
+                        else
+                            t1 := target_r
+                            t1 -= t0
+                        end
+
+                        if t1 <u best_err then
+                            best_err := t1
+                            best_r := cur_r
+                            best_k := a3
+                        end
+
+                        if t0 >u target_r then
+                            a2 = 0
+                            a3 = 3
+                        else
+                            a3 += 1
+                        end
+                    end
+
+                    if a2 ~= 0 then
+                        cur_r += 1
+                        if cur_r >=u 255 then
+                            a2 = 0
+                        end
+                    end
+                end
+
+                // Unpack (best_r, best_k) -> (r1, r2, r3) with r1 <= r2 <= r3, clamped <= 255
+                t0 := best_r
+                t1 := best_r
+                a1 := best_r
+                if best_k >=u 1 then
+                    a1 += 1
+                end
+                if best_k >=u 2 then
+                    t1 += 1
+                end
+                if t0 >u 255 then
+                    t0 = 255
+                end
+                if t1 >u 255 then
+                    t1 = 255
+                end
+                if a1 >u 255 then
+                    a1 = 255
+                end
+
+                t1 <<= 8
+                a1 <<= 16
+                t0 |= t1
+                t0 |= a1
+                res := t0
+            end
+        end
+        ret
+    end
+
+// blur_plan_pyramid(arg0=box_w, arg1=box_h, arg2=sigma_px, arg3=out_plan:*BlurPyramidPlan)
+blur_plan_pyramid:
+    do
+        let bw_in @ abi.arg0, bh_in @ abi.arg1, sig_in @ abi.arg2, out_in @ abi.arg3
+        let a0 @ abi.arg0, a1 @ abi.arg1
+        let res @ abi.ret0
+        let t0 @ abi.t0, t1 @ abi.t1
+
+        if out_in == 0 then
+            ret
+        end
+        bw_in:32  := bw_in:32
+        bh_in:32  := bh_in:32
+        sig_in:32 := sig_in:32
+
+        if bw_in == 0 then
+            t0 = 0
+            mem32[out_in + BlurPyramidPlan.shift_d] = t0:32
+            mem32[out_in + BlurPyramidPlan.r1]      = t0:32
+            mem32[out_in + BlurPyramidPlan.r2]      = t0:32
+            mem32[out_in + BlurPyramidPlan.r3]      = t0:32
+            mem32[out_in + BlurPyramidPlan.dw]      = t0:32
+            mem32[out_in + BlurPyramidPlan.dh]      = t0:32
+            ret
+        end
+        if bh_in == 0 then
+            t0 = 0
+            mem32[out_in + BlurPyramidPlan.shift_d] = t0:32
+            mem32[out_in + BlurPyramidPlan.r1]      = t0:32
+            mem32[out_in + BlurPyramidPlan.r2]      = t0:32
+            mem32[out_in + BlurPyramidPlan.r3]      = t0:32
+            mem32[out_in + BlurPyramidPlan.dw]      = t0:32
+            mem32[out_in + BlurPyramidPlan.dh]      = t0:32
+            ret
+        end
+        if sig_in == 0 then
+            t0 = 0
+            mem32[out_in + BlurPyramidPlan.shift_d] = t0:32
+            mem32[out_in + BlurPyramidPlan.r1]      = t0:32
+            mem32[out_in + BlurPyramidPlan.r2]      = t0:32
+            mem32[out_in + BlurPyramidPlan.r3]      = t0:32
+            mem32[out_in + BlurPyramidPlan.dw]      = bw_in:32
+            mem32[out_in + BlurPyramidPlan.dh]      = bh_in:32
+            ret
+        end
+
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, align 16
+            let s_bw @ abi.s0, s_bh @ abi.s1, s_sig @ abi.s2, s_out @ abi.s3, s_sh @ abi.s4
+            s_bw  := bw_in
+            s_bh  := bh_in
+            s_sig := sig_in
+            s_out := out_in
+
+            // shift_d = 0; while (sigma_px >> (shift_d + 1)) >= 3 and shift_d < 5 do shift_d += 1 end
+            s_sh = 0
+            t0 := s_sig
+            t0 >>= 1
+            while t0 >=u 3 do
+                if s_sh >=u 5 then
+                    t0 = 0
+                else
+                    s_sh += 1
+                    t0 >>= 1
+                end
+            end
+
+            // dw = (box_w + D - 1) >> shift_d; dh = (box_h + D - 1) >> shift_d
+            a0 = 1
+            a1 := s_sh
+            invoke math.shift_left_var_64
+            t1 := res
+            t1 -= 1
+
+            a0 := s_bw
+            a0 += t1
+            a1 := s_sh
+            invoke math.shift_arith_right_var_64
+            mem32[s_out + BlurPyramidPlan.dw] = res:32
+
+            a0 := s_bh
+            a0 += t1
+            a1 := s_sh
+            invoke math.shift_arith_right_var_64
+            mem32[s_out + BlurPyramidPlan.dh] = res:32
+
+            mem32[s_out + BlurPyramidPlan.shift_d] = s_sh:32
+
+            // Solve variance-compensated (r1, r2, r3)
+            a0 := s_sig
+            a1 := s_sh
+            invoke _blur_solve_radii
+            t0 := res
+            t0 &= 0xFF
+            mem32[s_out + BlurPyramidPlan.r1] = t0:32
+            t0 := res
+            t0 >>= 8
+            t0 &= 0xFF
+            mem32[s_out + BlurPyramidPlan.r2] = t0:32
+            t0 := res
+            t0 >>= 16
+            t0 &= 0xFF
+            mem32[s_out + BlurPyramidPlan.r3] = t0:32
+        end
+        ret
+    end
+
+// blur_downsample_lin12(arg0=surf:*const BlitSurface, arg1=spec:*const BlurDownsampleSpec)
+// Replicate-clamped box downsample from sRGB ARGB8888 surface to premultiplied linear12 u16[4].
+blur_downsample_lin12:
+    do
+        let surf_in @ abi.arg0, spec_in @ abi.arg1
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3
+        let a4 @ abi.arg4, a5 @ abi.arg5
+        let res @ abi.ret0, res1 @ abi.ret1
+        let t0 @ abi.t0, t1 @ abi.t1
+
+        if surf_in == 0 then
+            ret
+        end
+        if spec_in == 0 then
+            ret
+        end
+        t0 = mem64[surf_in + blit.BlitSurface.pixels]
+        if t0 == 0 then
+            ret
+        end
+        t0:32 = mem32[surf_in + blit.BlitSurface.width]
+        if t0 == 0 then
+            ret
+        end
+        t1:32 = mem32[surf_in + blit.BlitSurface.stride_px]
+        if t1 <u t0 then
+            ret
+        end
+        t0:32 = mem32[surf_in + blit.BlitSurface.height]
+        if t0 == 0 then
+            ret
+        end
+        t0 = mem64[spec_in + BlurDownsampleSpec.dst_lin12]
+        if t0 == 0 then
+            ret
+        end
+        t0:32 = mem32[spec_in + BlurDownsampleSpec.box_w]
+        if t0 == 0 then
+            ret
+        end
+        t0:32 = mem32[spec_in + BlurDownsampleSpec.box_h]
+        if t0 == 0 then
+            ret
+        end
+
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pixels: u64, sw: u64, sh: u64, stride_b: u64, box_x0: i64, box_y0: i64, box_w: u64, box_h: u64, d_val: u64, dw: u64, dh: u64, half_d2: u64, inv_d2: u64, opaque: u64, cy: u64, cx: u64, ky: u64, dst_ptr: u64), align 16
+            let s2l_r @ abi.s0, sum_r @ abi.s1, sum_g @ abi.s2, sum_b @ abi.s3, sum_a @ abi.s4, inner_r @ abi.s5
+
+            t0 = mem64[surf_in + blit.BlitSurface.pixels]
+            mem64[stack + frame.pixels] = t0
+            t0:32 = mem32[surf_in + blit.BlitSurface.width]
+            mem64[stack + frame.sw] = t0
+            t0:32 = mem32[surf_in + blit.BlitSurface.height]
+            mem64[stack + frame.sh] = t0
+            t0:32 = mem32[surf_in + blit.BlitSurface.stride_px]
+            t0 <<= 2
+            mem64[stack + frame.stride_b] = t0
+
+            t0 = mem64[spec_in + BlurDownsampleSpec.dst_lin12]
+            mem64[stack + frame.dst_ptr] = t0
+
+            t0:32 = mem32[spec_in + BlurDownsampleSpec.box_x0]
+            t0 <<= 32
+            t0 >>>= 32
+            mem64[stack + frame.box_x0] = t0
+
+            t0:32 = mem32[spec_in + BlurDownsampleSpec.box_y0]
+            t0 <<= 32
+            t0 >>>= 32
+            mem64[stack + frame.box_y0] = t0
+
+            t0:32 = mem32[spec_in + BlurDownsampleSpec.box_w]
+            mem64[stack + frame.box_w] = t0
+            t0:32 = mem32[spec_in + BlurDownsampleSpec.box_h]
+            mem64[stack + frame.box_h] = t0
+
+            t0:32 = mem32[spec_in + BlurDownsampleSpec.flags]
+            t0 &= BLUR_FLAG_OPAQUE
+            mem64[stack + frame.opaque] = t0
+
+            t0:32 = mem32[spec_in + BlurDownsampleSpec.shift_d]
+            if t0 >u 5 then
+                t0 = 5
+            end
+            sum_r := t0
+
+            // D = 1 << shift_d
+            a0 = 1
+            a1 := sum_r
+            invoke math.shift_left_var_64
+            mem64[stack + frame.d_val] = res
+            sum_g := res
+
+            // half_d2 = (D * D) >> 1; inv_d2 = 1 << (32 - 2 * shift_d)
+            t0 := sum_g
+            t0 *= sum_g
+            t0 >>= 1
+            mem64[stack + frame.half_d2] = t0
+
+            a1 = 32
+            t0 := sum_r
+            t0 <<= 1
+            a1 -= t0
+            a0 = 1
+            invoke math.shift_left_var_64
+            mem64[stack + frame.inv_d2] = res
+
+            // dw = (box_w + D - 1) >> shift_d; dh = (box_h + D - 1) >> shift_d
+            t1 := sum_g
+            t1 -= 1
+            a0 = mem64[stack + frame.box_w]
+            a0 += t1
+            a1 := sum_r
+            invoke math.shift_arith_right_var_64
+            mem64[stack + frame.dw] = res
+
+            a0 = mem64[stack + frame.box_h]
+            a0 += t1
+            a1 := sum_r
+            invoke math.shift_arith_right_var_64
+            mem64[stack + frame.dh] = res
+
+            invoke color.linear_lut_ptrs
+            s2l_r := res
+
+            t0 = 0
+            mem64[stack + frame.cy] = t0
+            t1 = mem64[stack + frame.dh]
+            while t0 <u t1 do
+                a0 = 0
+                mem64[stack + frame.cx] = a0
+                a1 = mem64[stack + frame.dw]
+                while a0 <u a1 do
+                    sum_r = 0
+                    sum_g = 0
+                    sum_b = 0
+                    sum_a = 0
+
+                    // Check opaque interior fast path (zero per-pixel clamps, zero alpha math)
+                    t0 = mem64[stack + frame.opaque]
+                    a4 = 0
+                    if t0 ~= 0 then
+                        a2 = mem64[stack + frame.d_val]
+                        t0 = mem64[stack + frame.cy]
+                        t0 *= a2
+                        t1 := t0
+                        t1 += a2
+                        a3 = mem64[stack + frame.box_h]
+                        if t1 <=u a3 then
+                            a3 = mem64[stack + frame.box_y0]
+                            t0 += a3
+                            if t0 >=s 0 then
+                                t1 := t0
+                                t1 += a2
+                                a3 = mem64[stack + frame.sh]
+                                if t1 <=s a3 then
+                                    t0 = mem64[stack + frame.cx]
+                                    t0 *= a2
+                                    t1 := t0
+                                    t1 += a2
+                                    a3 = mem64[stack + frame.box_w]
+                                    if t1 <=u a3 then
+                                        a3 = mem64[stack + frame.box_x0]
+                                        t0 += a3
+                                        if t0 >=s 0 then
+                                            t1 := t0
+                                            t1 += a2
+                                            a3 = mem64[stack + frame.sw]
+                                            if t1 <=s a3 then
+                                                a4 = 1
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+
+                    if a4 ~= 0 then
+                        // Fast path: interior opaque D x D block (no clamping, 3 s2l lookups/px)
+                        a2 = mem64[stack + frame.d_val]
+                        t0 = mem64[stack + frame.cy]
+                        t0 *= a2
+                        t1 = mem64[stack + frame.box_y0]
+                        t0 += t1
+                        t1 = mem64[stack + frame.stride_b]
+                        t0 *= t1
+                        a3 = mem64[stack + frame.pixels]
+                        a3 += t0
+
+                        t0 = mem64[stack + frame.cx]
+                        t0 *= a2
+                        t1 = mem64[stack + frame.box_x0]
+                        t0 += t1
+                        t0 <<= 2
+                        a3 += t0
+
+                        a5 = mem64[stack + frame.stride_b]
+                        sum_a = 0
+                        while sum_a <u a2 do
+                            inner_r = 0
+                            while inner_r <u a2 do
+                                a4:32 = mem32[a3 + inner_r * 4]
+                                t0 := a4
+                                t0 &= 0xFF
+                                t1 = mem16[s2l_r + t0 * 2]
+                                sum_b += t1
+                                t0 := a4
+                                t0 >>= 8
+                                t0 &= 0xFF
+                                t1 = mem16[s2l_r + t0 * 2]
+                                sum_g += t1
+                                t0 := a4
+                                t0 >>= 16
+                                t0 &= 0xFF
+                                t1 = mem16[s2l_r + t0 * 2]
+                                sum_r += t1
+                                inner_r += 1
+                            end
+                            a3 += a5
+                            sum_a += 1
+                        end
+                    else
+                        // General replicate-clamped path (handles partial edges, negative box coords, and translucent alpha)
+                        t0 = 0
+                        mem64[stack + frame.ky] = t0
+                        a2 = mem64[stack + frame.d_val]
+                        while t0 <u a2 do
+                            // ly = min(cy * D + ky, box_h - 1)
+                            a3 = mem64[stack + frame.cy]
+                            a3 *= a2
+                            a3 += t0
+                            t1 = mem64[stack + frame.box_h]
+                            t1 -= 1
+                            if a3 >u t1 then
+                                a3 := t1
+                            end
+                            // sy = clamp(box_y0 + ly, 0, sh - 1)
+                            t1 = mem64[stack + frame.box_y0]
+                            a3 += t1
+                            if a3 <s 0 then
+                                a3 = 0
+                            end
+                            t1 = mem64[stack + frame.sh]
+                            t1 -= 1
+                            if a3 >s t1 then
+                                a3 := t1
+                            end
+                            t1 = mem64[stack + frame.stride_b]
+                            a3 *= t1
+                            t1 = mem64[stack + frame.pixels]
+                            a3 += t1
+
+                            inner_r = 0
+                            while inner_r <u a2 do
+                                // lx = min(cx * D + kx, box_w - 1)
+                                a4 = mem64[stack + frame.cx]
+                                a4 *= a2
+                                a4 += inner_r
+                                t1 = mem64[stack + frame.box_w]
+                                t1 -= 1
+                                if a4 >u t1 then
+                                    a4 := t1
+                                end
+                                // sx = clamp(box_x0 + lx, 0, sw - 1)
+                                t1 = mem64[stack + frame.box_x0]
+                                a4 += t1
+                                if a4 <s 0 then
+                                    a4 = 0
+                                end
+                                t1 = mem64[stack + frame.sw]
+                                t1 -= 1
+                                if a4 >s t1 then
+                                    a4 := t1
+                                end
+
+                                a4:32 = mem32[a3 + a4 * 4]
+                                t1 = mem64[stack + frame.opaque]
+                                if t1 ~= 0 then
+                                    t0 := a4
+                                    t0 &= 0xFF
+                                    t1 = mem16[s2l_r + t0 * 2]
+                                    sum_b += t1
+                                    t0 := a4
+                                    t0 >>= 8
+                                    t0 &= 0xFF
+                                    t1 = mem16[s2l_r + t0 * 2]
+                                    sum_g += t1
+                                    t0 := a4
+                                    t0 >>= 16
+                                    t0 &= 0xFF
+                                    t1 = mem16[s2l_r + t0 * 2]
+                                    sum_r += t1
+                                else
+                                    // Straight ARGB -> premultiplied linear12 via exact /255: ((v + (v >> 8)) >> 8)
+                                    a5 := a4
+                                    a5 >>= 24
+                                    a5 &= 0xFF
+                                    if a5 ~= 0 then
+                                        t0 := a4
+                                        t0 &= 0xFF
+                                        t0 = mem16[s2l_r + t0 * 2]
+                                        t0 *= a5
+                                        t0 += 128
+                                        t1 := t0
+                                        t1 >>= 8
+                                        t0 += t1
+                                        t0 >>= 8
+                                        sum_b += t0
+
+                                        t0 := a4
+                                        t0 >>= 8
+                                        t0 &= 0xFF
+                                        t0 = mem16[s2l_r + t0 * 2]
+                                        t0 *= a5
+                                        t0 += 128
+                                        t1 := t0
+                                        t1 >>= 8
+                                        t0 += t1
+                                        t0 >>= 8
+                                        sum_g += t0
+
+                                        t0 := a4
+                                        t0 >>= 16
+                                        t0 &= 0xFF
+                                        t0 = mem16[s2l_r + t0 * 2]
+                                        t0 *= a5
+                                        t0 += 128
+                                        t1 := t0
+                                        t1 >>= 8
+                                        t0 += t1
+                                        t0 >>= 8
+                                        sum_r += t0
+
+                                        t0 := a5
+                                        t1 = 4095
+                                        t0 *= t1
+                                        t0 += 128
+                                        t1 := t0
+                                        t1 >>= 8
+                                        t0 += t1
+                                        t0 >>= 8
+                                        sum_a += t0
+                                    end
+                                end
+                                inner_r += 1
+                            end
+
+                            t0 = mem64[stack + frame.ky]
+                            t0 += 1
+                            mem64[stack + frame.ky] = t0
+                        end
+                    end
+
+                    // Exact power-of-2 rounded average: ((sum + half_d2) * inv_d2) >> 32
+                    a2 = mem64[stack + frame.half_d2]
+                    a3 = mem64[stack + frame.inv_d2]
+                    a4 = mem64[stack + frame.dst_ptr]
+
+                    t0 := sum_r
+                    t0 += a2
+                    t0 *= a3
+                    t0 >>= 32
+                    mem16[a4] = t0
+
+                    t0 := sum_g
+                    t0 += a2
+                    t0 *= a3
+                    t0 >>= 32
+                    mem16[a4 + 2] = t0
+
+                    t0 := sum_b
+                    t0 += a2
+                    t0 *= a3
+                    t0 >>= 32
+                    mem16[a4 + 4] = t0
+
+                    t1 = mem64[stack + frame.opaque]
+                    if t1 ~= 0 then
+                        t0 = 4095
+                    else
+                        t0 := sum_a
+                        t0 += a2
+                        t0 *= a3
+                        t0 >>= 32
+                    end
+                    mem16[a4 + 6] = t0
+
+                    a4 += 8
+                    mem64[stack + frame.dst_ptr] = a4
+
+                    a0 = mem64[stack + frame.cx]
+                    a0 += 1
+                    mem64[stack + frame.cx] = a0
+                    a1 = mem64[stack + frame.dw]
+                end
+
+                t0 = mem64[stack + frame.cy]
+                t0 += 1
+                mem64[stack + frame.cy] = t0
+                t1 = mem64[stack + frame.dh]
+            end
+        end
+        ret
+    end
+
+// blur_lin12_3pass(arg0=buf_u16x4:*u16, arg1=dw, arg2=dh, arg3=radii_packed, arg4=scratch_row:*u64)
+// 3-pass separable H+V sliding-window box blur in 12-bit linear u16[4] (zero LUT lookups, zero wraparound).
+blur_lin12_3pass:
+    do
+        let buf_in @ abi.arg0, dw_in @ abi.arg1, dh_in @ abi.arg2
+        let rad_in @ abi.arg3, scr_in @ abi.arg4
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, a4 @ abi.arg4
+        let res @ abi.ret0
+        let t0 @ abi.t0, t1 @ abi.t1
+
+        if buf_in == 0 then
+            ret
+        end
+        if scr_in == 0 then
+            ret
+        end
+        dw_in:32  := dw_in:32
+        dh_in:32  := dh_in:32
+        rad_in:32 := rad_in:32
+        if dw_in == 0 then
+            ret
+        end
+        if dh_in == 0 then
+            ret
+        end
+        if rad_in == 0 then
+            ret
+        end
+
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(buf: u64, dw: u64, dh: u64, row_b: u64, last_x: u64, last_y: u64, scratch: u64, radii: u64, pass_i: u64, rad: u64, outer: u64, half: u64), align 16
+            let acc_r @ abi.s0, acc_g @ abi.s1, acc_b @ abi.s2, acc_a @ abi.s3
+            let recip_r @ abi.s4, idx_r @ abi.s5
+
+            mem64[stack + frame.buf] = buf_in
+            mem64[stack + frame.dw] = dw_in
+            mem64[stack + frame.dh] = dh_in
+            t0 := dw_in
+            t0 <<= 3
+            mem64[stack + frame.row_b] = t0
+            t0 := dw_in
+            t0 -= 1
+            mem64[stack + frame.last_x] = t0
+            t0 := dh_in
+            t0 -= 1
+            mem64[stack + frame.last_y] = t0
+            mem64[stack + frame.scratch] = scr_in
+            mem64[stack + frame.radii] = rad_in
+            movi @t0, 2147483648
+            mem64[stack + frame.half] = t0
+
+            t0 = 0
+            mem64[stack + frame.pass_i] = t0
+            while t0 <u 3 do
+                t1 = mem64[stack + frame.radii]
+                a0 := t1
+                a0 &= 0xFF
+                t1 >>= 8
+                mem64[stack + frame.radii] = t1
+
+                if a0 ~= 0 then
+                    mem64[stack + frame.rad] = a0
+                    // recip = ((1 << 32) + rad) / (2 * rad + 1)
+                    a1 := a0
+                    a1 <<= 1
+                    a1 += 1
+                    movi @t0, 4294967296
+                    a0 += t0
+                    invoke math.divide_unsigned_64
+                    recip_r := res
+
+                    // ---- Horizontal pass (skip if dw == 1) ----
+                    t0 = mem64[stack + frame.dw]
+                    if t0 >u 1 then
+                        t0 = 0
+                        mem64[stack + frame.outer] = t0
+                        t1 = mem64[stack + frame.dh]
+                        while t0 <u t1 do
+                            a1 = mem64[stack + frame.row_b]
+                            a1 *= t0
+                            t0 = mem64[stack + frame.buf]
+                            a1 += t0
+
+                            // Seed with (rad + 1) copies of row[0]
+                            a3 = mem64[stack + frame.rad]
+                            a3 += 1
+                            acc_r = mem16[a1]
+                            acc_r *= a3
+                            acc_g = mem16[a1 + 2]
+                            acc_g *= a3
+                            acc_b = mem16[a1 + 4]
+                            acc_b *= a3
+                            acc_a = mem16[a1 + 6]
+                            acc_a *= a3
+
+                            // Add right side k = 1 .. rad (clamped to last_x)
+                            idx_r = 1
+                            a3 = mem64[stack + frame.rad]
+                            while idx_r <=u a3 do
+                                t0 := idx_r
+                                t1 = mem64[stack + frame.last_x]
+                                if t0 >u t1 then
+                                    t0 := t1
+                                end
+                                a2 := a1
+                                t0 <<= 3
+                                a2 += t0
+                                t0 = mem16[a2]
+                                acc_r += t0
+                                t0 = mem16[a2 + 2]
+                                acc_g += t0
+                                t0 = mem16[a2 + 4]
+                                acc_b += t0
+                                t0 = mem16[a2 + 6]
+                                acc_a += t0
+                                idx_r += 1
+                            end
+
+                            // Slide x = 0 .. dw - 1
+                            idx_r = 0
+                            a3 = mem64[stack + frame.dw]
+                            a4 = mem64[stack + frame.half]
+                            while idx_r <u a3 do
+                                a2 = mem64[stack + frame.scratch]
+                                t0 := idx_r
+                                t0 <<= 3
+                                a2 += t0
+
+                                t0 := acc_r
+                                t0 *= recip_r
+                                t0 += a4
+                                t0 >>= 32
+                                mem16[a2] = t0
+
+                                t0 := acc_g
+                                t0 *= recip_r
+                                t0 += a4
+                                t0 >>= 32
+                                mem16[a2 + 2] = t0
+
+                                t0 := acc_b
+                                t0 *= recip_r
+                                t0 += a4
+                                t0 >>= 32
+                                mem16[a2 + 4] = t0
+
+                                t0 := acc_a
+                                t0 *= recip_r
+                                t0 += a4
+                                t0 >>= 32
+                                mem16[a2 + 6] = t0
+
+                                // Subtract max(0, x - rad)
+                                t0 = mem64[stack + frame.rad]
+                                if idx_r >u t0 then
+                                    t1 := idx_r
+                                    t1 -= t0
+                                else
+                                    t1 = 0
+                                end
+                                a2 := a1
+                                t1 <<= 3
+                                a2 += t1
+                                t0 = mem16[a2]
+                                acc_r -= t0
+                                t0 = mem16[a2 + 2]
+                                acc_g -= t0
+                                t0 = mem16[a2 + 4]
+                                acc_b -= t0
+                                t0 = mem16[a2 + 6]
+                                acc_a -= t0
+
+                                // Add min(last_x, x + rad + 1)
+                                t0 = mem64[stack + frame.rad]
+                                t1 := idx_r
+                                t1 += t0
+                                t1 += 1
+                                t0 = mem64[stack + frame.last_x]
+                                if t1 >u t0 then
+                                    t1 := t0
+                                end
+                                a2 := a1
+                                t1 <<= 3
+                                a2 += t1
+                                t0 = mem16[a2]
+                                acc_r += t0
+                                t0 = mem16[a2 + 2]
+                                acc_g += t0
+                                t0 = mem16[a2 + 4]
+                                acc_b += t0
+                                t0 = mem16[a2 + 6]
+                                acc_a += t0
+
+                                idx_r += 1
+                            end
+
+                            // Copy scratch_row back to row_ptr (u64 per texel)
+                            idx_r = 0
+                            a2 = mem64[stack + frame.scratch]
+                            while idx_r <u a3 do
+                                t0 = mem64[a2 + idx_r * 8]
+                                mem64[a1 + idx_r * 8] = t0
+                                idx_r += 1
+                            end
+
+                            t0 = mem64[stack + frame.outer]
+                            t0 += 1
+                            mem64[stack + frame.outer] = t0
+                            t1 = mem64[stack + frame.dh]
+                        end
+                    end
+
+                    // ---- Vertical pass (skip if dh == 1) ----
+                    t0 = mem64[stack + frame.dh]
+                    if t0 >u 1 then
+                        t0 = 0
+                        mem64[stack + frame.outer] = t0
+                        t1 = mem64[stack + frame.dw]
+                        while t0 <u t1 do
+                            a1 = mem64[stack + frame.buf]
+                            t0 <<= 3
+                            a1 += t0
+
+                            // Seed with (rad + 1) copies of col[0]
+                            a3 = mem64[stack + frame.rad]
+                            a3 += 1
+                            acc_r = mem16[a1]
+                            acc_r *= a3
+                            acc_g = mem16[a1 + 2]
+                            acc_g *= a3
+                            acc_b = mem16[a1 + 4]
+                            acc_b *= a3
+                            acc_a = mem16[a1 + 6]
+                            acc_a *= a3
+
+                            // Add bottom side k = 1 .. rad (clamped to last_y)
+                            idx_r = 1
+                            a3 = mem64[stack + frame.rad]
+                            while idx_r <=u a3 do
+                                t0 := idx_r
+                                t1 = mem64[stack + frame.last_y]
+                                if t0 >u t1 then
+                                    t0 := t1
+                                end
+                                t1 = mem64[stack + frame.row_b]
+                                t0 *= t1
+                                a2 := a1
+                                a2 += t0
+                                t0 = mem16[a2]
+                                acc_r += t0
+                                t0 = mem16[a2 + 2]
+                                acc_g += t0
+                                t0 = mem16[a2 + 4]
+                                acc_b += t0
+                                t0 = mem16[a2 + 6]
+                                acc_a += t0
+                                idx_r += 1
+                            end
+
+                            // Slide y = 0 .. dh - 1
+                            idx_r = 0
+                            a3 = mem64[stack + frame.dh]
+                            a4 = mem64[stack + frame.half]
+                            while idx_r <u a3 do
+                                a2 = mem64[stack + frame.scratch]
+                                t0 := idx_r
+                                t0 <<= 3
+                                a2 += t0
+
+                                t0 := acc_r
+                                t0 *= recip_r
+                                t0 += a4
+                                t0 >>= 32
+                                mem16[a2] = t0
+
+                                t0 := acc_g
+                                t0 *= recip_r
+                                t0 += a4
+                                t0 >>= 32
+                                mem16[a2 + 2] = t0
+
+                                t0 := acc_b
+                                t0 *= recip_r
+                                t0 += a4
+                                t0 >>= 32
+                                mem16[a2 + 4] = t0
+
+                                t0 := acc_a
+                                t0 *= recip_r
+                                t0 += a4
+                                t0 >>= 32
+                                mem16[a2 + 6] = t0
+
+                                // Subtract max(0, y - rad)
+                                t0 = mem64[stack + frame.rad]
+                                if idx_r >u t0 then
+                                    t1 := idx_r
+                                    t1 -= t0
+                                else
+                                    t1 = 0
+                                end
+                                t0 = mem64[stack + frame.row_b]
+                                t1 *= t0
+                                a2 := a1
+                                a2 += t1
+                                t0 = mem16[a2]
+                                acc_r -= t0
+                                t0 = mem16[a2 + 2]
+                                acc_g -= t0
+                                t0 = mem16[a2 + 4]
+                                acc_b -= t0
+                                t0 = mem16[a2 + 6]
+                                acc_a -= t0
+
+                                // Add min(last_y, y + rad + 1)
+                                t0 = mem64[stack + frame.rad]
+                                t1 := idx_r
+                                t1 += t0
+                                t1 += 1
+                                t0 = mem64[stack + frame.last_y]
+                                if t1 >u t0 then
+                                    t1 := t0
+                                end
+                                t0 = mem64[stack + frame.row_b]
+                                t1 *= t0
+                                a2 := a1
+                                a2 += t1
+                                t0 = mem16[a2]
+                                acc_r += t0
+                                t0 = mem16[a2 + 2]
+                                acc_g += t0
+                                t0 = mem16[a2 + 4]
+                                acc_b += t0
+                                t0 = mem16[a2 + 6]
+                                acc_a += t0
+
+                                idx_r += 1
+                            end
+
+                            // Copy scratch_row back to col_ptr (u64 per texel)
+                            idx_r = 0
+                            a2 = mem64[stack + frame.scratch]
+                            t1 = mem64[stack + frame.row_b]
+                            while idx_r <u a3 do
+                                t0 = mem64[a2 + idx_r * 8]
+                                mem64[a1] = t0
+                                a1 += t1
+                                idx_r += 1
+                            end
+
+                            t0 = mem64[stack + frame.outer]
+                            t0 += 1
+                            mem64[stack + frame.outer] = t0
+                            t1 = mem64[stack + frame.dw]
+                        end
+                    end
+                end
+
+                t0 = mem64[stack + frame.pass_i]
+                t0 += 1
+                mem64[stack + frame.pass_i] = t0
+            end
+        end
+        ret
+    end
+
+// blur_upsample_lin12(arg0=surf:*blit.BlitSurface, arg1=spec:*const BlurUpsampleSpec)
+// Half-texel bilinear linear12 -> sRGB upsample with analytic SDF rounded-corner AA clipping.
+blur_upsample_lin12:
+    do
+        let surf_in @ abi.arg0, spec_in @ abi.arg1
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3
+        let a4 @ abi.arg4, a5 @ abi.arg5
+        let res @ abi.ret0, res1 @ abi.ret1
+        let t0 @ abi.t0, t1 @ abi.t1
+
+        if surf_in == 0 then
+            ret
+        end
+        if spec_in == 0 then
+            ret
+        end
+        t0 = mem64[surf_in + blit.BlitSurface.pixels]
+        if t0 == 0 then
+            ret
+        end
+        t0:32 = mem32[surf_in + blit.BlitSurface.width]
+        if t0 == 0 then
+            ret
+        end
+        t1:32 = mem32[surf_in + blit.BlitSurface.stride_px]
+        if t1 <u t0 then
+            ret
+        end
+        t0:32 = mem32[surf_in + blit.BlitSurface.height]
+        if t0 == 0 then
+            ret
+        end
+        t0 = mem64[spec_in + BlurUpsampleSpec.src_lin12]
+        if t0 == 0 then
+            ret
+        end
+        t0:32 = mem32[spec_in + BlurUpsampleSpec.dw]
+        if t0 == 0 then
+            ret
+        end
+        t0:32 = mem32[spec_in + BlurUpsampleSpec.dh]
+        if t0 == 0 then
+            ret
+        end
+        t0:32 = mem32[spec_in + BlurUpsampleSpec.box_w]
+        t0 <<= 32
+        t0 >>>= 32
+        if t0 <=s 0 then
+            ret
+        end
+        t0:32 = mem32[spec_in + BlurUpsampleSpec.box_h]
+        t0 <<= 32
+        t0 >>>= 32
+        if t0 <=s 0 then
+            ret
+        end
+
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pixels: u64, stride_b: u64, src: u64, dw: u64, dh: u64, src_row_b: u64, shift_d: u64, d_val: u64, two_d: u64, mask_2d: u64, inv_2d: u64, half_4d2: u64, inv_4d2: u64, opaque: u64, box_x0: i64, box_y0: i64, box_w: i64, box_h: i64, cx0: i64, cy0: i64, cx1: i64, cy1: i64, r_tl: u64, r_tr: u64, r_br: u64, r_bl: u64, y_cur: i64, dst_row: u64, src_r0: u64, src_r1: u64, wy0: u64, wy1: u64, left_r: u64, left_dy2: u64, right_r: u64, right_dy2: u64, x_cur: i64, cov_u8: u64, c_r: u64, c_g: u64, c_b: u64, c_a: u64), align 16
+            let l2s_r @ abi.s0, wt00 @ abi.s1, wt01 @ abi.s2, wt10 @ abi.s3, wt11 @ abi.s4, lx_r @ abi.s5
+
+            t0 = mem64[surf_in + blit.BlitSurface.pixels]
+            mem64[stack + frame.pixels] = t0
+            t0:32 = mem32[surf_in + blit.BlitSurface.stride_px]
+            t0 <<= 2
+            mem64[stack + frame.stride_b] = t0
+
+            t0 = mem64[spec_in + BlurUpsampleSpec.src_lin12]
+            mem64[stack + frame.src] = t0
+            t0:32 = mem32[spec_in + BlurUpsampleSpec.dw]
+            mem64[stack + frame.dw] = t0
+            t0 <<= 3
+            mem64[stack + frame.src_row_b] = t0
+            t0:32 = mem32[spec_in + BlurUpsampleSpec.dh]
+            mem64[stack + frame.dh] = t0
+
+            t0:32 = mem32[spec_in + BlurUpsampleSpec.flags]
+            t0 &= BLUR_FLAG_OPAQUE
+            mem64[stack + frame.opaque] = t0
+
+            t0:32 = mem32[spec_in + BlurUpsampleSpec.shift_d]
+            if t0 >u 5 then
+                t0 = 5
+            end
+            mem64[stack + frame.shift_d] = t0
+
+            t0:32 = mem32[spec_in + BlurUpsampleSpec.r_tl]
+            mem64[stack + frame.r_tl] = t0
+            t0:32 = mem32[spec_in + BlurUpsampleSpec.r_tr]
+            mem64[stack + frame.r_tr] = t0
+            t0:32 = mem32[spec_in + BlurUpsampleSpec.r_br]
+            mem64[stack + frame.r_br] = t0
+            t0:32 = mem32[spec_in + BlurUpsampleSpec.r_bl]
+            mem64[stack + frame.r_bl] = t0
+
+            t0:32 = mem32[spec_in + BlurUpsampleSpec.box_x0]
+            t0 <<= 32
+            t0 >>>= 32
+            mem64[stack + frame.box_x0] = t0
+            t1:32 = mem32[spec_in + BlurUpsampleSpec.box_w]
+            t1 <<= 32
+            t1 >>>= 32
+            mem64[stack + frame.box_w] = t1
+
+            // cx0 = max(0, clip_x0, box_x0); cx1 = min(sw, clip_x1, box_x0 + box_w)
+            a2 := t0
+            a3:32 = mem32[surf_in + blit.BlitSurface.clip_x0]
+            a3 <<= 32
+            a3 >>>= 32
+            if a3 >s a2 then
+                a2 := a3
+            end
+            if a2 <s 0 then
+                a2 = 0
+            end
+            mem64[stack + frame.cx0] = a2
+
+            a2 := t0
+            a2 += t1
+            a3:32 = mem32[surf_in + blit.BlitSurface.clip_x1]
+            a3 <<= 32
+            a3 >>>= 32
+            if a3 <s a2 then
+                a2 := a3
+            end
+            a3:32 = mem32[surf_in + blit.BlitSurface.width]
+            if a3 <s a2 then
+                a2 := a3
+            end
+            mem64[stack + frame.cx1] = a2
+
+            t0:32 = mem32[spec_in + BlurUpsampleSpec.box_y0]
+            t0 <<= 32
+            t0 >>>= 32
+            mem64[stack + frame.box_y0] = t0
+            t1:32 = mem32[spec_in + BlurUpsampleSpec.box_h]
+            t1 <<= 32
+            t1 >>>= 32
+            mem64[stack + frame.box_h] = t1
+
+            // cy0 = max(0, clip_y0, box_y0); cy1 = min(sh, clip_y1, box_y0 + box_h)
+            a2 := t0
+            a3:32 = mem32[surf_in + blit.BlitSurface.clip_y0]
+            a3 <<= 32
+            a3 >>>= 32
+            if a3 >s a2 then
+                a2 := a3
+            end
+            if a2 <s 0 then
+                a2 = 0
+            end
+            mem64[stack + frame.cy0] = a2
+
+            a2 := t0
+            a2 += t1
+            a3:32 = mem32[surf_in + blit.BlitSurface.clip_y1]
+            a3 <<= 32
+            a3 >>>= 32
+            if a3 <s a2 then
+                a2 := a3
+            end
+            a3:32 = mem32[surf_in + blit.BlitSurface.height]
+            if a3 <s a2 then
+                a2 := a3
+            end
+            mem64[stack + frame.cy1] = a2
+
+            // Early exit if clipped empty
+            a4 = mem64[stack + frame.cx0]
+            a5 = mem64[stack + frame.cx1]
+            t0 = mem64[stack + frame.cy0]
+            t1 = mem64[stack + frame.cy1]
+            if a4 <s a5 then
+                if t0 <s t1 then
+                    // Precompute shift_d / D / bilinear fixed-point constants
+                    wt00 = mem64[stack + frame.shift_d]
+
+                    a0 = 1
+                    a1 := wt00
+                    invoke math.shift_left_var_64
+                    mem64[stack + frame.d_val] = res
+                    wt01 := res
+
+                    t0 := wt01
+                    t0 <<= 1
+                    mem64[stack + frame.two_d] = t0
+                    t0 -= 1
+                    mem64[stack + frame.mask_2d] = t0
+
+                    // inv_2d = 1 << (32 - (shift_d + 1))
+                    a1 = 31
+                    a1 -= wt00
+                    a0 = 1
+                    invoke math.shift_left_var_64
+                    mem64[stack + frame.inv_2d] = res
+
+                    // half_4d2 = 2 * D * D; inv_4d2 = 1 << (32 - (2 * shift_d + 2))
+                    t0 := wt01
+                    t0 *= wt01
+                    t0 <<= 1
+                    mem64[stack + frame.half_4d2] = t0
+
+                    a1 = 30
+                    t0 := wt00
+                    t0 <<= 1
+                    a1 -= t0
+                    a0 = 1
+                    invoke math.shift_left_var_64
+                    mem64[stack + frame.inv_4d2] = res
+
+                    // CSS proportional corner-radius clamping against UNCLIPPED box_w x box_h
+                    wt00 = mem64[stack + frame.box_w]
+                    wt01 = mem64[stack + frame.box_h]
+                    t1 := wt00
+                    if wt01 <u t1 then
+                        t1 := wt01
+                    end
+
+                    t0 = mem64[stack + frame.r_tl]
+                    if t0 >u t1 then
+                        t0 := t1
+                        mem64[stack + frame.r_tl] = t0
+                    end
+
+                    t0 = mem64[stack + frame.r_tr]
+                    if t0 >u t1 then
+                        t0 := t1
+                        mem64[stack + frame.r_tr] = t0
+                    end
+
+                    t0 = mem64[stack + frame.r_br]
+                    if t0 >u t1 then
+                        t0 := t1
+                        mem64[stack + frame.r_br] = t0
+                    end
+
+                    t0 = mem64[stack + frame.r_bl]
+                    if t0 >u t1 then
+                        t0 := t1
+                        mem64[stack + frame.r_bl] = t0
+                    end
+
+                    // f_q16 = min(65536, box_w/(r_tl+r_tr), box_w/(r_bl+r_br), box_h/(r_tl+r_bl), box_h/(r_tr+r_br))
+                    movi @wt10, 65536
+                    t0 = mem64[stack + frame.r_tl]
+                    t1 = mem64[stack + frame.r_tr]
+                    t0 += t1
+                    if t0 >u wt00 then
+                        a0 := wt00
+                        a0 <<= 16
+                        a1 := t0
+                        invoke math.divide_unsigned_64
+                        if res <u wt10 then
+                            wt10 := res
+                        end
+                    end
+
+                    t0 = mem64[stack + frame.r_bl]
+                    t1 = mem64[stack + frame.r_br]
+                    t0 += t1
+                    if t0 >u wt00 then
+                        a0 := wt00
+                        a0 <<= 16
+                        a1 := t0
+                        invoke math.divide_unsigned_64
+                        if res <u wt10 then
+                            wt10 := res
+                        end
+                    end
+
+                    t0 = mem64[stack + frame.r_tl]
+                    t1 = mem64[stack + frame.r_bl]
+                    t0 += t1
+                    if t0 >u wt01 then
+                        a0 := wt01
+                        a0 <<= 16
+                        a1 := t0
+                        invoke math.divide_unsigned_64
+                        if res <u wt10 then
+                            wt10 := res
+                        end
+                    end
+
+                    t0 = mem64[stack + frame.r_tr]
+                    t1 = mem64[stack + frame.r_br]
+                    t0 += t1
+                    if t0 >u wt01 then
+                        a0 := wt01
+                        a0 <<= 16
+                        a1 := t0
+                        invoke math.divide_unsigned_64
+                        if res <u wt10 then
+                            wt10 := res
+                        end
+                    end
+
+                    movi @t1, 65536
+                    if wt10 <u t1 then
+                        t0 = mem64[stack + frame.r_tl]
+                        t0 *= wt10
+                        t0 >>= 16
+                        mem64[stack + frame.r_tl] = t0
+                        t0 = mem64[stack + frame.r_tr]
+                        t0 *= wt10
+                        t0 >>= 16
+                        mem64[stack + frame.r_tr] = t0
+                        t0 = mem64[stack + frame.r_br]
+                        t0 *= wt10
+                        t0 >>= 16
+                        mem64[stack + frame.r_br] = t0
+                        t0 = mem64[stack + frame.r_bl]
+                        t0 *= wt10
+                        t0 >>= 16
+                        mem64[stack + frame.r_bl] = t0
+                    end
+
+                    invoke color.linear_lut_ptrs
+                    l2s_r := res1
+
+                    // ---- Row loop y = cy0 .. cy1 - 1 ----
+                    t0 = mem64[stack + frame.cy0]
+                    mem64[stack + frame.y_cur] = t0
+                    t1 = mem64[stack + frame.cy1]
+                    while t0 <s t1 do
+                        // dst_row = pixels + y * stride_b
+                        a2 = mem64[stack + frame.stride_b]
+                        a2 *= t0
+                        a3 = mem64[stack + frame.pixels]
+                        a2 += a3
+                        mem64[stack + frame.dst_row] = a2
+
+                        // ly = y - box_y0 (unclipped box-local y)
+                        a2 := t0
+                        a3 = mem64[stack + frame.box_y0]
+                        a2 -= a3
+
+                        // Per-row corner zone parameters (0 when outside corner rows)
+                        a4 = 0
+                        a5 = 0
+                        t0 = mem64[stack + frame.r_tl]
+                        if a2 <u t0 then
+                            a4 := t0
+                            a5 := t0
+                            a5 <<= 1
+                            t1 := a2
+                            t1 <<= 1
+                            t1 += 1
+                            a5 -= t1
+                        else
+                            t0 = mem64[stack + frame.r_bl]
+                            t1 = mem64[stack + frame.box_h]
+                            t1 -= t0
+                            if a2 >=u t1 then
+                                a4 := t0
+                                a5 := a2
+                                a5 <<= 1
+                                a5 += 1
+                                t1 <<= 1
+                                a5 -= t1
+                            end
+                        end
+                        mem64[stack + frame.left_r] = a4
+                        mem64[stack + frame.left_dy2] = a5
+
+                        a4 = 0
+                        a5 = 0
+                        t0 = mem64[stack + frame.r_tr]
+                        if a2 <u t0 then
+                            a4 := t0
+                            a5 := t0
+                            a5 <<= 1
+                            t1 := a2
+                            t1 <<= 1
+                            t1 += 1
+                            a5 -= t1
+                        else
+                            t0 = mem64[stack + frame.r_br]
+                            t1 = mem64[stack + frame.box_h]
+                            t1 -= t0
+                            if a2 >=u t1 then
+                                a4 := t0
+                                a5 := a2
+                                a5 <<= 1
+                                a5 += 1
+                                t1 <<= 1
+                                a5 -= t1
+                            end
+                        end
+                        mem64[stack + frame.right_r] = a4
+                        mem64[stack + frame.right_dy2] = a5
+
+                        // Vertical coarse source row pointers + weights
+                        t0 = mem64[stack + frame.shift_d]
+                        if t0 == 0 then
+                            t1 = mem64[stack + frame.dh]
+                            t1 -= 1
+                            if a2 >u t1 then
+                                a2 := t1
+                            end
+                            t0 = mem64[stack + frame.src_row_b]
+                            a2 *= t0
+                            t0 = mem64[stack + frame.src]
+                            a2 += t0
+                            mem64[stack + frame.src_r0] = a2
+                            mem64[stack + frame.src_r1] = a2
+                        else
+                            // sy = 2 * ly + 1 - D (signed)
+                            t0 := a2
+                            t0 <<= 1
+                            t0 += 1
+                            t1 = mem64[stack + frame.d_val]
+                            t0 -= t1
+                            if t0 <s 0 then
+                                a3 = 0
+                                a4 = 0
+                            else
+                                a3 := t0
+                                t1 = mem64[stack + frame.inv_2d]
+                                a3 *= t1
+                                a3 >>= 32
+                                a4 := t0
+                                t1 = mem64[stack + frame.mask_2d]
+                                a4 &= t1
+                            end
+                            t1 = mem64[stack + frame.dh]
+                            t1 -= 1
+                            if a3 >=u t1 then
+                                a3 := t1
+                                a5 := t1
+                                a4 = 0
+                            else
+                                a5 := a3
+                                a5 += 1
+                            end
+                            t0 = mem64[stack + frame.src_row_b]
+                            a3 *= t0
+                            a5 *= t0
+                            t1 = mem64[stack + frame.src]
+                            a3 += t1
+                            a5 += t1
+                            mem64[stack + frame.src_r0] = a3
+                            mem64[stack + frame.src_r1] = a5
+                            mem64[stack + frame.wy1] = a4
+                            t0 = mem64[stack + frame.two_d]
+                            t0 -= a4
+                            mem64[stack + frame.wy0] = t0
+                        end
+
+                        // ---- Fast path for flat interior opaque bilinear rows (left_r == 0, right_r == 0, shift_d > 0, opaque != 0) ----
+                        a4 = 0
+                        t0 = mem64[stack + frame.opaque]
+                        if t0 ~= 0 then
+                            t0 = mem64[stack + frame.shift_d]
+                            if t0 ~= 0 then
+                                t0 = mem64[stack + frame.left_r]
+                                t1 = mem64[stack + frame.right_r]
+                                t0 |= t1
+                                if t0 == 0 then
+                                    a4 = 1
+                                end
+                            end
+                        end
+
+                        if a4 ~= 0 then
+                            // Keep dst_ptr in wt11, lx_r = cx0 - box_x0, end in stack frame.cx1
+                            a0 = mem64[stack + frame.cx0]
+                            a1 = mem64[stack + frame.cx1]
+                            lx_r := a0
+                            t0 = mem64[stack + frame.box_x0]
+                            lx_r -= t0
+                            wt11 = mem64[stack + frame.dst_row]
+                            t0 := a0
+                            t0 <<= 2
+                            wt11 += t0
+                            // count = cx1 - cx0
+                            a1 -= a0
+                            mem64[stack + frame.x_cur] = a1
+
+                            while a1 >u 0 do
+                                // sx = 2 * lx + 1 - D
+                                t0 := lx_r
+                                t0 <<= 1
+                                t0 += 1
+                                t1 = mem64[stack + frame.d_val]
+                                t0 -= t1
+                                if t0 <s 0 then
+                                    a2 = 0
+                                    a4 = 0
+                                else
+                                    a2 := t0
+                                    t1 = mem64[stack + frame.inv_2d]
+                                    a2 *= t1
+                                    a2 >>= 32
+                                    a4 := t0
+                                    t1 = mem64[stack + frame.mask_2d]
+                                    a4 &= t1
+                                end
+                                t1 = mem64[stack + frame.dw]
+                                t1 -= 1
+                                if a2 >=u t1 then
+                                    a2 := t1
+                                    a3 := t1
+                                    a4 = 0
+                                else
+                                    a3 := a2
+                                    a3 += 1
+                                end
+
+                                a5 = mem64[stack + frame.two_d]
+                                a5 -= a4
+                                t0 = mem64[stack + frame.wy0]
+                                t1 = mem64[stack + frame.wy1]
+                                wt00 := a5
+                                wt00 *= t0
+                                wt01 := a4
+                                wt01 *= t0
+                                wt10 := a5
+                                wt10 *= t1
+                                a4 *= t1
+                                // a4 = w11, wt00 = w00, wt01 = w01, wt10 = w10
+
+                                a2 <<= 3
+                                a3 <<= 3
+                                a5 = mem64[stack + frame.src_r0]
+                                a0 = mem64[stack + frame.src_r1]
+
+                                // Pack 0xFF000000 | (R<<16) | (G<<8) | B directly in frame.c_r (or register)
+                                // R (+0)
+                                t0 = mem16[a5 + a2]
+                                t0 *= wt00
+                                t1 = mem16[a5 + a3]
+                                t1 *= wt01
+                                t0 += t1
+                                t1 = mem16[a0 + a2]
+                                t1 *= wt10
+                                t0 += t1
+                                t1 = mem16[a0 + a3]
+                                t1 *= a4
+                                t0 += t1
+                                t1 = mem64[stack + frame.half_4d2]
+                                t0 += t1
+                                t1 = mem64[stack + frame.inv_4d2]
+                                t0 *= t1
+                                t0 >>= 32
+                                t0 = mem8[l2s_r + t0]
+                                t0 <<= 16
+                                movi @t1, 0xFF000000
+                                t0 |= t1
+                                mem64[stack + frame.c_r] = t0
+
+                                // G (+2)
+                                a5 += 2
+                                a0 += 2
+                                t0 = mem16[a5 + a2]
+                                t0 *= wt00
+                                t1 = mem16[a5 + a3]
+                                t1 *= wt01
+                                t0 += t1
+                                t1 = mem16[a0 + a2]
+                                t1 *= wt10
+                                t0 += t1
+                                t1 = mem16[a0 + a3]
+                                t1 *= a4
+                                t0 += t1
+                                t1 = mem64[stack + frame.half_4d2]
+                                t0 += t1
+                                t1 = mem64[stack + frame.inv_4d2]
+                                t0 *= t1
+                                t0 >>= 32
+                                t0 = mem8[l2s_r + t0]
+                                t0 <<= 8
+                                t1 = mem64[stack + frame.c_r]
+                                t1 |= t0
+                                mem64[stack + frame.c_r] = t1
+
+                                // B (+4)
+                                a5 += 2
+                                a0 += 2
+                                t0 = mem16[a5 + a2]
+                                t0 *= wt00
+                                t1 = mem16[a5 + a3]
+                                t1 *= wt01
+                                t0 += t1
+                                t1 = mem16[a0 + a2]
+                                t1 *= wt10
+                                t0 += t1
+                                t1 = mem16[a0 + a3]
+                                t1 *= a4
+                                t0 += t1
+                                t1 = mem64[stack + frame.half_4d2]
+                                t0 += t1
+                                t1 = mem64[stack + frame.inv_4d2]
+                                t0 *= t1
+                                t0 >>= 32
+                                t0 = mem8[l2s_r + t0]
+                                t1 = mem64[stack + frame.c_r]
+                                t1 |= t0
+                                mem32[wt11] = t1:32
+
+                                wt11 += 4
+                                lx_r += 1
+                                a1 = mem64[stack + frame.x_cur]
+                                a1 -= 1
+                                mem64[stack + frame.x_cur] = a1
+                            end
+                        else
+                        // ---- General column loop x = cx0 .. cx1 - 1 (corners / translucent / D == 1) ----
+                        a0 = mem64[stack + frame.cx0]
+                        mem64[stack + frame.x_cur] = a0
+                        a1 = mem64[stack + frame.cx1]
+                        while a0 <s a1 do
+                            lx_r := a0
+                            t0 = mem64[stack + frame.box_x0]
+                            lx_r -= t0
+
+                            // Check analytic SDF rounded corner (0 work on flat interior!)
+                            t0 = 255
+                            mem64[stack + frame.cov_u8] = t0
+                            a2 = mem64[stack + frame.left_r]
+                            if lx_r <u a2 then
+                                // Left corner box: dx2 = 2*r - (2*lx + 1), dy2 = left_dy2
+                                a3 := a2
+                                a3 <<= 1
+                                t0 := lx_r
+                                t0 <<= 1
+                                t0 += 1
+                                a3 -= t0
+                                a4 = mem64[stack + frame.left_dy2]
+                                a3 *= a3
+                                a4 *= a4
+                                a3 += a4
+
+                                t0 := a2
+                                t0 <<= 1
+                                t1 := t0
+                                t1 += 1
+                                t1 *= t1
+                                if a3 >=u t1 then
+                                    t0 = 0
+                                    mem64[stack + frame.cov_u8] = t0
+                                else
+                                    t1 := t0
+                                    t1 -= 1
+                                    t1 *= t1
+                                    if a3 >u t1 then
+                                        // 1px annulus: cov_u8 = ((2*r + 1) << 7) - isqrt_64(d2 << 14)
+                                        wt00 := t0
+                                        wt00 += 1
+                                        wt00 <<= 7
+                                        a0 := a3
+                                        a0 <<= 14
+                                        invoke math.isqrt_64
+                                        if res >=u wt00 then
+                                            t0 = 0
+                                        else
+                                            t0 := wt00
+                                            t0 -= res
+                                            if t0 >u 255 then
+                                                t0 = 255
+                                            end
+                                        end
+                                        mem64[stack + frame.cov_u8] = t0
+                                    end
+                                end
+                            else
+                                a2 = mem64[stack + frame.right_r]
+                                if a2 ~= 0 then
+                                    t0 = mem64[stack + frame.box_w]
+                                    t0 -= a2
+                                    if lx_r >=u t0 then
+                                        // Right corner box: dx2 = (2*lx + 1) - 2*(box_w - r), dy2 = right_dy2
+                                        a3 := lx_r
+                                        a3 <<= 1
+                                        a3 += 1
+                                        t0 <<= 1
+                                        a3 -= t0
+                                        a4 = mem64[stack + frame.right_dy2]
+                                        a3 *= a3
+                                        a4 *= a4
+                                        a3 += a4
+
+                                        t0 := a2
+                                        t0 <<= 1
+                                        t1 := t0
+                                        t1 += 1
+                                        t1 *= t1
+                                        if a3 >=u t1 then
+                                            t0 = 0
+                                            mem64[stack + frame.cov_u8] = t0
+                                        else
+                                            t1 := t0
+                                            t1 -= 1
+                                            t1 *= t1
+                                            if a3 >u t1 then
+                                                wt00 := t0
+                                                wt00 += 1
+                                                wt00 <<= 7
+                                                a0 := a3
+                                                a0 <<= 14
+                                                invoke math.isqrt_64
+                                                if res >=u wt00 then
+                                                    t0 = 0
+                                                else
+                                                    t0 := wt00
+                                                    t0 -= res
+                                                    if t0 >u 255 then
+                                                        t0 = 255
+                                                    end
+                                                end
+                                                mem64[stack + frame.cov_u8] = t0
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+
+                            t0 = mem64[stack + frame.cov_u8]
+                            if t0 ~= 0 then
+                                // Sample linear12 (r, g, b, a)
+                                t0 = mem64[stack + frame.shift_d]
+                                if t0 == 0 then
+                                    // Direct 1:1 read (skip bilinear math)
+                                    a2 := lx_r
+                                    t1 = mem64[stack + frame.dw]
+                                    t1 -= 1
+                                    if a2 >u t1 then
+                                        a2 := t1
+                                    end
+                                    a3 = mem64[stack + frame.src_r0]
+                                    a2 <<= 3
+                                    a3 += a2
+                                    t0 = mem16[a3]
+                                    mem64[stack + frame.c_r] = t0
+                                    t0 = mem16[a3 + 2]
+                                    mem64[stack + frame.c_g] = t0
+                                    t0 = mem16[a3 + 4]
+                                    mem64[stack + frame.c_b] = t0
+                                    t0 = mem16[a3 + 6]
+                                    mem64[stack + frame.c_a] = t0
+                                else
+                                    // Half-texel bilinear: sx = 2*lx + 1 - D (signed)
+                                    t0 := lx_r
+                                    t0 <<= 1
+                                    t0 += 1
+                                    t1 = mem64[stack + frame.d_val]
+                                    t0 -= t1
+                                    if t0 <s 0 then
+                                        a2 = 0
+                                        a4 = 0
+                                    else
+                                        a2 := t0
+                                        t1 = mem64[stack + frame.inv_2d]
+                                        a2 *= t1
+                                        a2 >>= 32
+                                        a4 := t0
+                                        t1 = mem64[stack + frame.mask_2d]
+                                        a4 &= t1
+                                    end
+                                    t1 = mem64[stack + frame.dw]
+                                    t1 -= 1
+                                    if a2 >=u t1 then
+                                        a2 := t1
+                                        a3 := t1
+                                        a4 = 0
+                                    else
+                                        a3 := a2
+                                        a3 += 1
+                                    end
+
+                                    // Bilinear weights: wt00=wx0*wy0, wt01=wx1*wy0, wt10=wx0*wy1, wt11=wx1*wy1
+                                    a5 = mem64[stack + frame.two_d]
+                                    a5 -= a4
+                                    t0 = mem64[stack + frame.wy0]
+                                    t1 = mem64[stack + frame.wy1]
+                                    wt00 := a5
+                                    wt00 *= t0
+                                    wt01 := a4
+                                    wt01 *= t0
+                                    wt10 := a5
+                                    wt10 *= t1
+                                    wt11 := a4
+                                    wt11 *= t1
+
+                                    a2 <<= 3
+                                    a3 <<= 3
+                                    a4 = mem64[stack + frame.src_r0]
+                                    a5 = mem64[stack + frame.src_r1]
+
+                                    // R (a4 = src_r0 + 0, a5 = src_r1 + 0)
+                                    t0 = mem16[a4 + a2]
+                                    t0 *= wt00
+                                    t1 = mem16[a4 + a3]
+                                    t1 *= wt01
+                                    t0 += t1
+                                    t1 = mem16[a5 + a2]
+                                    t1 *= wt10
+                                    t0 += t1
+                                    t1 = mem16[a5 + a3]
+                                    t1 *= wt11
+                                    t0 += t1
+                                    t1 = mem64[stack + frame.half_4d2]
+                                    t0 += t1
+                                    t1 = mem64[stack + frame.inv_4d2]
+                                    t0 *= t1
+                                    t0 >>= 32
+                                    mem64[stack + frame.c_r] = t0
+
+                                    // G (+2)
+                                    a4 += 2
+                                    a5 += 2
+                                    t0 = mem16[a4 + a2]
+                                    t0 *= wt00
+                                    t1 = mem16[a4 + a3]
+                                    t1 *= wt01
+                                    t0 += t1
+                                    t1 = mem16[a5 + a2]
+                                    t1 *= wt10
+                                    t0 += t1
+                                    t1 = mem16[a5 + a3]
+                                    t1 *= wt11
+                                    t0 += t1
+                                    t1 = mem64[stack + frame.half_4d2]
+                                    t0 += t1
+                                    t1 = mem64[stack + frame.inv_4d2]
+                                    t0 *= t1
+                                    t0 >>= 32
+                                    mem64[stack + frame.c_g] = t0
+
+                                    // B (+4)
+                                    a4 += 2
+                                    a5 += 2
+                                    t0 = mem16[a4 + a2]
+                                    t0 *= wt00
+                                    t1 = mem16[a4 + a3]
+                                    t1 *= wt01
+                                    t0 += t1
+                                    t1 = mem16[a5 + a2]
+                                    t1 *= wt10
+                                    t0 += t1
+                                    t1 = mem16[a5 + a3]
+                                    t1 *= wt11
+                                    t0 += t1
+                                    t1 = mem64[stack + frame.half_4d2]
+                                    t0 += t1
+                                    t1 = mem64[stack + frame.inv_4d2]
+                                    t0 *= t1
+                                    t0 >>= 32
+                                    mem64[stack + frame.c_b] = t0
+
+                                    // A (+6, only needed if translucent)
+                                    t0 = mem64[stack + frame.opaque]
+                                    if t0 == 0 then
+                                        a4 += 2
+                                        a5 += 2
+                                        t0 = mem16[a4 + a2]
+                                        t0 *= wt00
+                                        t1 = mem16[a4 + a3]
+                                        t1 *= wt01
+                                        t0 += t1
+                                        t1 = mem16[a5 + a2]
+                                        t1 *= wt10
+                                        t0 += t1
+                                        t1 = mem16[a5 + a3]
+                                        t1 *= wt11
+                                        t0 += t1
+                                        t1 = mem64[stack + frame.half_4d2]
+                                        t0 += t1
+                                        t1 = mem64[stack + frame.inv_4d2]
+                                        t0 *= t1
+                                        t0 >>= 32
+                                        mem64[stack + frame.c_a] = t0
+                                    end
+                                end
+
+                                // Encode linear12 -> sRGB ARGB8888 (3 l2s lookups, 0 s2l lookups)
+                                t0 = mem64[stack + frame.opaque]
+                                if t0 ~= 0 then
+                                    movi @a2, 0xFF000000
+                                    t0 = mem64[stack + frame.c_b]
+                                    t1 = mem8[l2s_r + t0]
+                                    a2 |= t1
+                                    t0 = mem64[stack + frame.c_g]
+                                    t1 = mem8[l2s_r + t0]
+                                    t1 <<= 8
+                                    a2 |= t1
+                                    t0 = mem64[stack + frame.c_r]
+                                    t1 = mem8[l2s_r + t0]
+                                    t1 <<= 16
+                                    a2 |= t1
+                                else
+                                    // Translucent unpremultiply with strict c_plin <= a_12 clamp (zero dark moats / wrap)
+                                    wt00 = mem64[stack + frame.c_a]
+                                    if wt00 == 0 then
+                                        a2 = 0
+                                    else
+                                        // inv_a = ((4095 << 16) + (a_12 >> 1)) / a_12
+                                        movi @a0, 268369920
+                                        t0 := wt00
+                                        t0 >>= 1
+                                        a0 += t0
+                                        a1 := wt00
+                                        invoke math.divide_unsigned_32
+                                        wt01 := res
+
+                                        // a_out = (a_12 * 255 + 2048) / 4095
+                                        t0 := wt00
+                                        t1 = 255
+                                        t0 *= t1
+                                        t0 += 2048
+                                        t1 := t0
+                                        t1 >>= 12
+                                        t0 += t1
+                                        t0 >>= 12
+                                        if t0 >u 255 then
+                                            t0 = 255
+                                        end
+                                        a2 := t0
+                                        a2 <<= 24
+
+                                        movi @wt10, 32768
+
+                                        t0 = mem64[stack + frame.c_b]
+                                        if t0 >u wt00 then
+                                            t0 := wt00
+                                        end
+                                        t0 *= wt01
+                                        t0 += wt10
+                                        t0 >>= 16
+                                        if t0 >u 4095 then
+                                            t0 = 4095
+                                        end
+                                        t1 = mem8[l2s_r + t0]
+                                        a2 |= t1
+
+                                        t0 = mem64[stack + frame.c_g]
+                                        if t0 >u wt00 then
+                                            t0 := wt00
+                                        end
+                                        t0 *= wt01
+                                        t0 += wt10
+                                        t0 >>= 16
+                                        if t0 >u 4095 then
+                                            t0 = 4095
+                                        end
+                                        t1 = mem8[l2s_r + t0]
+                                        t1 <<= 8
+                                        a2 |= t1
+
+                                        t0 = mem64[stack + frame.c_r]
+                                        if t0 >u wt00 then
+                                            t0 := wt00
+                                        end
+                                        t0 *= wt01
+                                        t0 += wt10
+                                        t0 >>= 16
+                                        if t0 >u 4095 then
+                                            t0 = 4095
+                                        end
+                                        t1 = mem8[l2s_r + t0]
+                                        t1 <<= 16
+                                        a2 |= t1
+                                    end
+                                end
+
+                                // Write directly or AA-blend on 1px rounded corner annulus
+                                a3 = mem64[stack + frame.dst_row]
+                                a4 = mem64[stack + frame.x_cur]
+                                t0 = mem64[stack + frame.cov_u8]
+                                if t0 <u 255 then
+                                    a0:32 = mem32[a3 + a4 * 4]
+                                    a1 := a2
+                                    a2 := t0
+                                    invoke color.blend_linear_over
+                                    a3 = mem64[stack + frame.dst_row]
+                                    a4 = mem64[stack + frame.x_cur]
+                                    mem32[a3 + a4 * 4] = res:32
+                                else
+                                    mem32[a3 + a4 * 4] = a2:32
+                                end
+                            end
+
+                            a0 = mem64[stack + frame.x_cur]
+                            a0 += 1
+                            mem64[stack + frame.x_cur] = a0
+                            a1 = mem64[stack + frame.cx1]
+                        end
+                        end
+
+                        t0 = mem64[stack + frame.y_cur]
+                        t0 += 1
+                        mem64[stack + frame.y_cur] = t0
+                        t1 = mem64[stack + frame.cy1]
+                    end
+                end
+            end
+        end
+        ret
+    end
+
+// blur_gaussian_css_rect(arg0=surf:*blit.BlitSurface, arg1=spec:*const BlurGaussRectSpec)
+// Orchestrates plan -> downsample -> 3-pass linear12 blur -> bilinear upsample + SDF rounded-corner AA.
+// Single-pass fast path when scratch_bytes >= (dw*dh + max(dw,dh))*8; automatic shift_d bump + 2D tiled fallback otherwise.
+blur_gaussian_css_rect:
+    do
+        let surf_in @ abi.arg0, spec_in @ abi.arg1
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, a4 @ abi.arg4
+        let res @ abi.ret0
+        let t0 @ abi.t0, t1 @ abi.t1
+
+        if surf_in == 0 then
+            ret
+        end
+        if spec_in == 0 then
+            ret
+        end
+        t0 = mem64[surf_in + blit.BlitSurface.pixels]
+        if t0 == 0 then
+            ret
+        end
+        t0:32 = mem32[surf_in + blit.BlitSurface.width]
+        if t0 == 0 then
+            ret
+        end
+        t1:32 = mem32[surf_in + blit.BlitSurface.stride_px]
+        if t1 <u t0 then
+            ret
+        end
+        t0:32 = mem32[surf_in + blit.BlitSurface.height]
+        if t0 == 0 then
+            ret
+        end
+        t0:32 = mem32[spec_in + BlurGaussRectSpec.box_w]
+        t0 <<= 32
+        t0 >>>= 32
+        if t0 <=s 0 then
+            ret
+        end
+        t0:32 = mem32[spec_in + BlurGaussRectSpec.box_h]
+        t0 <<= 32
+        t0 >>>= 32
+        if t0 <=s 0 then
+            ret
+        end
+        t0:32 = mem32[spec_in + BlurGaussRectSpec.sigma_px]
+        if t0 == 0 then
+            ret
+        end
+        t0 = mem64[spec_in + BlurGaussRectSpec.scratch_ptr]
+        if t0 == 0 then
+            ret
+        end
+        t0 = mem64[spec_in + BlurGaussRectSpec.scratch_bytes]
+        if t0 <u 16 then
+            ret
+        end
+
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(plan: BlurPyramidPlan, ds: BlurDownsampleSpec, us: BlurUpsampleSpec, tile_surf: blit.BlitSurface, src_x0: i64, src_y0: i64, src_w: u64, src_h: u64, d_val: u64, halo: u64, tile_cw: u64, tile_ch: u64, ty: u64, tx: u64, tw_cur: u64, th_cur: u64, hl: u64, ht: u64, tw_h: u64, th_h: u64), align 16
+            let surf_p @ abi.s0, spec_p @ abi.s1, scr_p @ abi.s2, scr_b @ abi.s3
+            let sig_r @ abi.s4, rad_pk @ abi.s5
+
+            surf_p := surf_in
+            spec_p := spec_in
+            scr_p = mem64[spec_p + BlurGaussRectSpec.scratch_ptr]
+            scr_b = mem64[spec_p + BlurGaussRectSpec.scratch_bytes]
+            sig_r:32 = mem32[spec_p + BlurGaussRectSpec.sigma_px]
+
+            // Resolve source rect (defaults to box_* when src_w == 0)
+            t0:32 = mem32[spec_p + BlurGaussRectSpec.src_w]
+            t1:32 = mem32[spec_p + BlurGaussRectSpec.src_h]
+            if t0 ~= 0 then
+                if t1 ~= 0 then
+                    mem64[stack + frame.src_w] = t0
+                    mem64[stack + frame.src_h] = t1
+                    t0:32 = mem32[spec_p + BlurGaussRectSpec.src_x0]
+                    t0 <<= 32
+                    t0 >>>= 32
+                    mem64[stack + frame.src_x0] = t0
+                    t0:32 = mem32[spec_p + BlurGaussRectSpec.src_y0]
+                    t0 <<= 32
+                    t0 >>>= 32
+                    mem64[stack + frame.src_y0] = t0
+                else
+                    t0 = 0
+                end
+            end
+            if t0 == 0 then
+                t0:32 = mem32[spec_p + BlurGaussRectSpec.box_x0]
+                t0 <<= 32
+                t0 >>>= 32
+                mem64[stack + frame.src_x0] = t0
+                t0:32 = mem32[spec_p + BlurGaussRectSpec.box_y0]
+                t0 <<= 32
+                t0 >>>= 32
+                mem64[stack + frame.src_y0] = t0
+                t0:32 = mem32[spec_p + BlurGaussRectSpec.box_w]
+                mem64[stack + frame.src_w] = t0
+                t0:32 = mem32[spec_p + BlurGaussRectSpec.box_h]
+                mem64[stack + frame.src_h] = t0
+            end
+
+            // Step 1: Plan pyramid
+            a0 = mem64[stack + frame.src_w]
+            a1 = mem64[stack + frame.src_h]
+            a2 := sig_r
+            addr_stack @a3, frame.plan
+            invoke blur_plan_pyramid
+
+            // Pack radii from plan
+            addr_stack @a2, frame.plan
+            rad_pk:32 = mem32[a2 + BlurPyramidPlan.r1]
+            t0:32 = mem32[a2 + BlurPyramidPlan.r2]
+            t0 <<= 8
+            rad_pk |= t0
+            t0:32 = mem32[a2 + BlurPyramidPlan.r3]
+            t0 <<= 16
+            rad_pk |= t0
+
+            // Step 2: Check need = (dw * dh + max(dw, dh)) * 8; bump shift_d up to 5 if needed
+            a3 = 1
+            while a3 ~= 0 do
+                addr_stack @a2, frame.plan
+                t0:32 = mem32[a2 + BlurPyramidPlan.dw]
+                t1:32 = mem32[a2 + BlurPyramidPlan.dh]
+                a0 := t0
+                a0 *= t1
+                if t0 <u t1 then
+                    t0 := t1
+                end
+                a0 += t0
+                a0 <<= 3
+
+                if a0 <=u scr_b then
+                    a3 = 0
+                else
+                    t0:32 = mem32[a2 + BlurPyramidPlan.shift_d]
+                    if t0 >=u 5 then
+                        a3 = 0
+                    else
+                        t0 += 1
+                        mem32[a2 + BlurPyramidPlan.shift_d] = t0:32
+                        // Recompute dw, dh and radii for bumped shift_d
+                        a0 = 1
+                        a1 := t0
+                        invoke math.shift_left_var_64
+                        a4 := res
+                        a4 -= 1
+
+                        addr_stack @a2, frame.plan
+                        t1:32 = mem32[a2 + BlurPyramidPlan.shift_d]
+                        a0 = mem64[stack + frame.src_w]
+                        a0 += a4
+                        a1 := t1
+                        invoke math.shift_arith_right_var_64
+                        addr_stack @a2, frame.plan
+                        mem32[a2 + BlurPyramidPlan.dw] = res:32
+
+                        t1:32 = mem32[a2 + BlurPyramidPlan.shift_d]
+                        a0 = mem64[stack + frame.src_h]
+                        a0 += a4
+                        a1 := t1
+                        invoke math.shift_arith_right_var_64
+                        addr_stack @a2, frame.plan
+                        mem32[a2 + BlurPyramidPlan.dh] = res:32
+
+                        a0 := sig_r
+                        a1:32 = mem32[a2 + BlurPyramidPlan.shift_d]
+                        invoke _blur_solve_radii
+                        rad_pk := res
+                        addr_stack @a2, frame.plan
+                        t0 := rad_pk
+                        t0 &= 0xFF
+                        mem32[a2 + BlurPyramidPlan.r1] = t0:32
+                        t0 := rad_pk
+                        t0 >>= 8
+                        t0 &= 0xFF
+                        mem32[a2 + BlurPyramidPlan.r2] = t0:32
+                        t0 := rad_pk
+                        t0 >>= 16
+                        t0 &= 0xFF
+                        mem32[a2 + BlurPyramidPlan.r3] = t0:32
+                        a3 = 1
+                    end
+                end
+            end
+
+            // Re-evaluate final need vs scr_b
+            addr_stack @a2, frame.plan
+            t0:32 = mem32[a2 + BlurPyramidPlan.dw]
+            t1:32 = mem32[a2 + BlurPyramidPlan.dh]
+            a0 := t0
+            a0 *= t1
+            if t0 <u t1 then
+                t0 := t1
+            end
+            a0 += t0
+            a0 <<= 3
+
+            if a0 <=u scr_b then
+                // ---- Step 3A: Single-pass fast path (downsample -> 3-pass blur -> upsample) ----
+                addr_stack @a1, frame.ds
+                mem64[a1 + BlurDownsampleSpec.dst_lin12] = scr_p
+                t0 = mem64[stack + frame.src_x0]
+                mem32[a1 + BlurDownsampleSpec.box_x0] = t0:32
+                t0 = mem64[stack + frame.src_y0]
+                mem32[a1 + BlurDownsampleSpec.box_y0] = t0:32
+                t0 = mem64[stack + frame.src_w]
+                mem32[a1 + BlurDownsampleSpec.box_w] = t0:32
+                t0 = mem64[stack + frame.src_h]
+                mem32[a1 + BlurDownsampleSpec.box_h] = t0:32
+                addr_stack @a2, frame.plan
+                t0:32 = mem32[a2 + BlurPyramidPlan.shift_d]
+                mem32[a1 + BlurDownsampleSpec.shift_d] = t0:32
+                t0:32 = mem32[spec_p + BlurGaussRectSpec.flags]
+                mem32[a1 + BlurDownsampleSpec.flags] = t0:32
+
+                a0 := surf_p
+                invoke blur_downsample_lin12
+
+                // 3-pass separable blur in coarse linear12 space
+                addr_stack @a2, frame.plan
+                a1:32 = mem32[a2 + BlurPyramidPlan.dw]
+                a2:32 = mem32[a2 + BlurPyramidPlan.dh]
+                t0 := a1
+                t0 *= a2
+                t0 <<= 3
+                a4 := scr_p
+                a4 += t0
+                a0 := scr_p
+                a3 := rad_pk
+                invoke blur_lin12_3pass
+
+                // Bilinear upsample + analytic SDF rounded-corner AA clipped to surf.clip_*
+                addr_stack @a1, frame.us
+                mem64[a1 + BlurUpsampleSpec.src_lin12] = scr_p
+                addr_stack @a2, frame.plan
+                t0:32 = mem32[a2 + BlurPyramidPlan.dw]
+                mem32[a1 + BlurUpsampleSpec.dw] = t0:32
+                t0:32 = mem32[a2 + BlurPyramidPlan.dh]
+                mem32[a1 + BlurUpsampleSpec.dh] = t0:32
+                t0:32 = mem32[a2 + BlurPyramidPlan.shift_d]
+                mem32[a1 + BlurUpsampleSpec.shift_d] = t0:32
+                t0:32 = mem32[spec_p + BlurGaussRectSpec.flags]
+                mem32[a1 + BlurUpsampleSpec.flags] = t0:32
+                t0:32 = mem32[spec_p + BlurGaussRectSpec.box_x0]
+                mem32[a1 + BlurUpsampleSpec.box_x0] = t0:32
+                t0:32 = mem32[spec_p + BlurGaussRectSpec.box_y0]
+                mem32[a1 + BlurUpsampleSpec.box_y0] = t0:32
+                t0:32 = mem32[spec_p + BlurGaussRectSpec.box_w]
+                mem32[a1 + BlurUpsampleSpec.box_w] = t0:32
+                t0:32 = mem32[spec_p + BlurGaussRectSpec.box_h]
+                mem32[a1 + BlurUpsampleSpec.box_h] = t0:32
+                t0:32 = mem32[spec_p + BlurGaussRectSpec.r_tl]
+                mem32[a1 + BlurUpsampleSpec.r_tl] = t0:32
+                t0:32 = mem32[spec_p + BlurGaussRectSpec.r_tr]
+                mem32[a1 + BlurUpsampleSpec.r_tr] = t0:32
+                t0:32 = mem32[spec_p + BlurGaussRectSpec.r_br]
+                mem32[a1 + BlurUpsampleSpec.r_br] = t0:32
+                t0:32 = mem32[spec_p + BlurGaussRectSpec.r_bl]
+                mem32[a1 + BlurUpsampleSpec.r_bl] = t0:32
+
+                a0 := surf_p
+                invoke blur_upsample_lin12
+            else
+                // ---- Step 3B: Zero-cap 2D tiled fallback (tiny scratch on giant rect) ----
+                addr_stack @a2, frame.plan
+                a1:32 = mem32[a2 + BlurPyramidPlan.shift_d]
+                a0 = 1
+                invoke math.shift_left_var_64
+                mem64[stack + frame.d_val] = res
+
+                // halo = r1 + r2 + r3 + 1
+                addr_stack @a2, frame.plan
+                t0:32 = mem32[a2 + BlurPyramidPlan.r1]
+                t1:32 = mem32[a2 + BlurPyramidPlan.r2]
+                t0 += t1
+                t1:32 = mem32[a2 + BlurPyramidPlan.r3]
+                t0 += t1
+                t0 += 1
+                mem64[stack + frame.halo] = t0
+
+                // Find largest square side such that side*side + side <= (scr_b >> 3)
+                a0 := scr_b
+                a0 >>= 3
+                a4 := a0
+                invoke math.isqrt_64
+                a1 := res
+                while a1 >u 1 do
+                    t1 := a1
+                    t1 *= a1
+                    t1 += a1
+                    if t1 <=u a4 then
+                        a4 = 0
+                    else
+                        a1 -= 1
+                    end
+                end
+                if a1 == 0 then
+                    a1 = 1
+                end
+
+                // tile_cw = tile_ch = max(1, side - 2*halo), clamping halo if needed
+                t0 = mem64[stack + frame.halo]
+                t1 := t0
+                t1 <<= 1
+                if a1 >u t1 then
+                    a2 := a1
+                    a2 -= t1
+                    mem64[stack + frame.halo] = t0
+                    mem64[stack + frame.tile_cw] = a2
+                    mem64[stack + frame.tile_ch] = a2
+                else
+                    t0 := a1
+                    if t0 >u 1 then
+                        t0 -= 1
+                        t0 >>= 1
+                    else
+                        t0 = 0
+                    end
+                    mem64[stack + frame.halo] = t0
+                    t1 = 1
+                    mem64[stack + frame.tile_cw] = t1
+                    mem64[stack + frame.tile_ch] = t1
+                end
+
+                // Copy BlitSurface header into local tile_surf for per-tile clip intersection
+                addr_stack @a1, frame.tile_surf
+                t0 = mem64[surf_p + blit.BlitSurface.pixels]
+                mem64[a1 + blit.BlitSurface.pixels] = t0
+                t0:32 = mem32[surf_p + blit.BlitSurface.width]
+                mem32[a1 + blit.BlitSurface.width] = t0:32
+                t0:32 = mem32[surf_p + blit.BlitSurface.height]
+                mem32[a1 + blit.BlitSurface.height] = t0:32
+                t0:32 = mem32[surf_p + blit.BlitSurface.stride_px]
+                mem32[a1 + blit.BlitSurface.stride_px] = t0:32
+
+                // Iterate coarse tiles (ty, tx) over [0..dh) x [0..dw)
+                t0 = 0
+                mem64[stack + frame.ty] = t0
+                addr_stack @a2, frame.plan
+                t1:32 = mem32[a2 + BlurPyramidPlan.dh]
+                while t0 <u t1 do
+                    // th_cur = min(tile_ch, dh - ty)
+                    a0 := t1
+                    a0 -= t0
+                    a1 = mem64[stack + frame.tile_ch]
+                    if a0 >u a1 then
+                        a0 := a1
+                    end
+                    mem64[stack + frame.th_cur] = a0
+
+                    // ht = min(halo, ty); hb = min(halo, dh - (ty + th_cur))
+                    a1 = mem64[stack + frame.halo]
+                    if t0 <u a1 then
+                        a2 := t0
+                    else
+                        a2 := a1
+                    end
+                    mem64[stack + frame.ht] = a2
+                    a3 := t1
+                    a3 -= t0
+                    a3 -= a0
+                    if a3 >u a1 then
+                        a3 := a1
+                    end
+                    a0 += a2
+                    a0 += a3
+                    mem64[stack + frame.th_h] = a0
+
+                    t0 = 0
+                    mem64[stack + frame.tx] = t0
+                    addr_stack @a2, frame.plan
+                    t1:32 = mem32[a2 + BlurPyramidPlan.dw]
+                    while t0 <u t1 do
+                        // tw_cur = min(tile_cw, dw - tx)
+                        a0 := t1
+                        a0 -= t0
+                        a1 = mem64[stack + frame.tile_cw]
+                        if a0 >u a1 then
+                            a0 := a1
+                        end
+                        mem64[stack + frame.tw_cur] = a0
+
+                        // hl = min(halo, tx); hr = min(halo, dw - (tx + tw_cur))
+                        a1 = mem64[stack + frame.halo]
+                        if t0 <u a1 then
+                            a2 := t0
+                        else
+                            a2 := a1
+                        end
+                        mem64[stack + frame.hl] = a2
+                        a3 := t1
+                        a3 -= t0
+                        a3 -= a0
+                        if a3 >u a1 then
+                            a3 := a1
+                        end
+                        a0 += a2
+                        a0 += a3
+                        mem64[stack + frame.tw_h] = a0
+
+                        // Downsample halo-expanded tile into scr_p
+                        addr_stack @a1, frame.ds
+                        mem64[a1 + BlurDownsampleSpec.dst_lin12] = scr_p
+                        a4 = mem64[stack + frame.d_val]
+                        t0 = mem64[stack + frame.tx]
+                        t1 = mem64[stack + frame.hl]
+                        t0 -= t1
+                        t0 *= a4
+                        t1 = mem64[stack + frame.src_x0]
+                        t0 += t1
+                        mem32[a1 + BlurDownsampleSpec.box_x0] = t0:32
+
+                        t0 = mem64[stack + frame.ty]
+                        t1 = mem64[stack + frame.ht]
+                        t0 -= t1
+                        t0 *= a4
+                        t1 = mem64[stack + frame.src_y0]
+                        t0 += t1
+                        mem32[a1 + BlurDownsampleSpec.box_y0] = t0:32
+
+                        t0 = mem64[stack + frame.tw_h]
+                        t0 *= a4
+                        mem32[a1 + BlurDownsampleSpec.box_w] = t0:32
+                        t0 = mem64[stack + frame.th_h]
+                        t0 *= a4
+                        mem32[a1 + BlurDownsampleSpec.box_h] = t0:32
+                        addr_stack @a2, frame.plan
+                        t0:32 = mem32[a2 + BlurPyramidPlan.shift_d]
+                        mem32[a1 + BlurDownsampleSpec.shift_d] = t0:32
+                        t0:32 = mem32[spec_p + BlurGaussRectSpec.flags]
+                        mem32[a1 + BlurDownsampleSpec.flags] = t0:32
+
+                        a0 := surf_p
+                        invoke blur_downsample_lin12
+
+                        // 3-pass blur on (tw_h x th_h)
+                        a1 = mem64[stack + frame.tw_h]
+                        a2 = mem64[stack + frame.th_h]
+                        t0 := a1
+                        t0 *= a2
+                        t0 <<= 3
+                        a4 := scr_p
+                        a4 += t0
+                        a0 := scr_p
+                        a3 := rad_pk
+                        invoke blur_lin12_3pass
+
+                        // Compact inner (tw_cur x th_cur) from offset (ht, hl) to front of scr_p
+                        a0 = 0
+                        a1 = mem64[stack + frame.th_cur]
+                        while a0 <u a1 do
+                            t0 = mem64[stack + frame.ht]
+                            t0 += a0
+                            t1 = mem64[stack + frame.tw_h]
+                            t0 *= t1
+                            t1 = mem64[stack + frame.hl]
+                            t0 += t1
+                            t0 <<= 3
+                            a2 := scr_p
+                            a2 += t0
+
+                            t0 := a0
+                            t1 = mem64[stack + frame.tw_cur]
+                            t0 *= t1
+                            t0 <<= 3
+                            a3 := scr_p
+                            a3 += t0
+
+                            a4 = 0
+                            while a4 <u t1 do
+                                t0 = mem64[a2 + a4 * 8]
+                                mem64[a3 + a4 * 8] = t0
+                                a4 += 1
+                            end
+                            a0 += 1
+                        end
+
+                        // Intersect tile_surf.clip_* with original surf.clip_* and [box_x0..box_x1, box_y0..box_y1)
+                        addr_stack @a1, frame.tile_surf
+                        t0:32 = mem32[surf_p + blit.BlitSurface.clip_x0]
+                        t0 <<= 32
+                        t0 >>>= 32
+                        t1:32 = mem32[spec_p + BlurGaussRectSpec.box_x0]
+                        t1 <<= 32
+                        t1 >>>= 32
+                        if t1 >s t0 then
+                            t0 := t1
+                        end
+                        mem32[a1 + blit.BlitSurface.clip_x0] = t0:32
+
+                        t0:32 = mem32[surf_p + blit.BlitSurface.clip_x1]
+                        t0 <<= 32
+                        t0 >>>= 32
+                        a2:32 = mem32[spec_p + BlurGaussRectSpec.box_w]
+                        a2 <<= 32
+                        a2 >>>= 32
+                        t1 += a2
+                        if t1 <s t0 then
+                            t0 := t1
+                        end
+                        mem32[a1 + blit.BlitSurface.clip_x1] = t0:32
+
+                        t0:32 = mem32[surf_p + blit.BlitSurface.clip_y0]
+                        t0 <<= 32
+                        t0 >>>= 32
+                        t1:32 = mem32[spec_p + BlurGaussRectSpec.box_y0]
+                        t1 <<= 32
+                        t1 >>>= 32
+                        if t1 >s t0 then
+                            t0 := t1
+                        end
+                        mem32[a1 + blit.BlitSurface.clip_y0] = t0:32
+
+                        t0:32 = mem32[surf_p + blit.BlitSurface.clip_y1]
+                        t0 <<= 32
+                        t0 >>>= 32
+                        a2:32 = mem32[spec_p + BlurGaussRectSpec.box_h]
+                        a2 <<= 32
+                        a2 >>>= 32
+                        t1 += a2
+                        if t1 <s t0 then
+                            t0 := t1
+                        end
+                        mem32[a1 + blit.BlitSurface.clip_y1] = t0:32
+
+                        // Upsample compacted tile
+                        addr_stack @a1, frame.us
+                        mem64[a1 + BlurUpsampleSpec.src_lin12] = scr_p
+                        t0 = mem64[stack + frame.tw_cur]
+                        mem32[a1 + BlurUpsampleSpec.dw] = t0:32
+                        t0 = mem64[stack + frame.th_cur]
+                        mem32[a1 + BlurUpsampleSpec.dh] = t0:32
+                        addr_stack @a2, frame.plan
+                        t0:32 = mem32[a2 + BlurPyramidPlan.shift_d]
+                        mem32[a1 + BlurUpsampleSpec.shift_d] = t0:32
+                        t0:32 = mem32[spec_p + BlurGaussRectSpec.flags]
+                        mem32[a1 + BlurUpsampleSpec.flags] = t0:32
+
+                        a4 = mem64[stack + frame.d_val]
+                        t0 = mem64[stack + frame.tx]
+                        t0 *= a4
+                        t1:32 = mem32[spec_p + BlurGaussRectSpec.box_x0]
+                        t1 <<= 32
+                        t1 >>>= 32
+                        t0 += t1
+                        mem32[a1 + BlurUpsampleSpec.box_x0] = t0:32
+
+                        t0 = mem64[stack + frame.ty]
+                        t0 *= a4
+                        t1:32 = mem32[spec_p + BlurGaussRectSpec.box_y0]
+                        t1 <<= 32
+                        t1 >>>= 32
+                        t0 += t1
+                        mem32[a1 + BlurUpsampleSpec.box_y0] = t0:32
+
+                        t0 = mem64[stack + frame.tw_cur]
+                        t0 *= a4
+                        mem32[a1 + BlurUpsampleSpec.box_w] = t0:32
+                        t0 = mem64[stack + frame.th_cur]
+                        t0 *= a4
+                        mem32[a1 + BlurUpsampleSpec.box_h] = t0:32
+
+                        // Corner radii only on tiles touching the outer box corners
+                        t0 = 0
+                        mem32[a1 + BlurUpsampleSpec.r_tl] = t0:32
+                        mem32[a1 + BlurUpsampleSpec.r_tr] = t0:32
+                        mem32[a1 + BlurUpsampleSpec.r_br] = t0:32
+                        mem32[a1 + BlurUpsampleSpec.r_bl] = t0:32
+
+                        addr_stack @a0, frame.tile_surf
+                        invoke blur_upsample_lin12
+
+                        t0 = mem64[stack + frame.tx]
+                        t1 = mem64[stack + frame.tile_cw]
+                        t0 += t1
+                        mem64[stack + frame.tx] = t0
+                        addr_stack @a2, frame.plan
+                        t1:32 = mem32[a2 + BlurPyramidPlan.dw]
+                    end
+
+                    t0 = mem64[stack + frame.ty]
+                    t1 = mem64[stack + frame.tile_ch]
+                    t0 += t1
+                    mem64[stack + frame.ty] = t0
+                    addr_stack @a2, frame.plan
+                    t1:32 = mem32[a2 + BlurPyramidPlan.dh]
+                end
             end
         end
         ret
