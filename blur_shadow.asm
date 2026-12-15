@@ -5280,11 +5280,12 @@ blur_gaussian_css_rect:
                     t1 *= a1
                     t1 += a1
                     if t1 <=u a4 then
-                        a4 = 0
+                        goto .side_found
                     else
                         a1 -= 1
                     end
                 end
+            .side_found:
                 if a1 == 0 then
                     a1 = 1
                 end
