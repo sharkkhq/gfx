@@ -117,7 +117,12 @@ assert BlurBandSpec.stride_px == 16
 assert BlurBandSpec.radius    == 20
 
 // Downsampled CSS Gaussian blur flags
-BLUR_FLAG_OPAQUE = 1    // Skip alpha premul/unpremul, force output A = 0xFF
+BLUR_FLAG_OPAQUE    = 1     // Skip alpha premul/unpremul, force output A = 0xFF
+BLUR_FLAG_HAS_GRADE = 2     // Apply W3C linear-light saturate (bits 8..19) & brightness (bits 20..31)
+BLUR_SAT_SHIFT      = 8     // 12-bit Q8 fixed-point saturate (0..4095; 0=0% grayscale, 256=100%, 461=180%)
+BLUR_SAT_MASK       = 0xFFF
+BLUR_BRI_SHIFT      = 20    // 12-bit Q8 fixed-point brightness (0..4095; 0=0% black, 256=100%)
+BLUR_BRI_MASK       = 0xFFF
 
 // Downsampled Gaussian pyramid plan (24 bytes, align 4)
 struct BlurPyramidPlan, layout=c
@@ -203,7 +208,7 @@ struct BlurGaussRectSpec, layout=c
     r_br:          u32  // +24  bottom-right corner radius (px)
     r_bl:          u32  // +28  bottom-left corner radius (px)
     sigma_px:      u32  // +32  CSS blur standard deviation in pixels
-    flags:         u32  // +36  bit 0 = BLUR_FLAG_OPAQUE
+    flags:         u32  // +36  bit 0 = BLUR_FLAG_OPAQUE, bit 1 = BLUR_FLAG_HAS_GRADE, bits 8..19 = sat_q8, bits 20..31 = bri_q8
     scratch_ptr:   u64  // +40  caller-owned scratch buffer pointer
     scratch_bytes: u64  // +48  caller-owned scratch buffer capacity in bytes
     src_x0:        i32  // +56  optional source rect left (when src_w != 0)
@@ -379,6 +384,17 @@ contract blur_lin12_3pass
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
     stack_max 256
+    stack_net 0
+end
+
+// blur_lin12_grade(buf: *u16, dw: u32, dh: u32, sat_q8: u32, bri_q8: u32)
+// In-place W3C Filter Effects Level 2 saturate + brightness in 12-bit BT.709 linear light u16[4].
+// hydro: function blur_lin12_grade(buf: *u16, dw: u32, dh: u32, sat_q8: u32, bri_q8: u32)
+contract blur_lin12_grade
+    inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4
+    outputs   none
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 96
     stack_net 0
 end
 
@@ -3990,6 +4006,131 @@ blur_lin12_3pass:
         ret
     end
 
+// blur_lin12_grade(arg0=buf:*u16, arg1=dw, arg2=dh, arg3=sat_q8, arg4=bri_q8)
+// In-place W3C Filter Effects Level 2 saturate + brightness in 12-bit BT.709 linear light u16[4].
+// Preserves alpha u16[3] and clamps graded RGB to [0 .. min(A, 4095)] for premultiplied safety.
+blur_lin12_grade:
+    do
+        let buf_in @ abi.arg0, dw_in @ abi.arg1, dh_in @ abi.arg2
+        let sat_in @ abi.arg3, bri_in @ abi.arg4
+        let b_val @ abi.arg0, a_max @ abi.arg1
+        let t0 @ abi.t0, t1 @ abi.t1
+
+        if buf_in == 0 then
+            ret
+        end
+        dw_in:32  := dw_in:32
+        dh_in:32  := dh_in:32
+        sat_in:32 := sat_in:32
+        bri_in:32 := bri_in:32
+        if dw_in == 0 then
+            ret
+        end
+        if dh_in == 0 then
+            ret
+        end
+        if sat_in == 256 then
+            if bri_in == 256 then
+                ret
+            end
+        end
+
+        frame save abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, align 16
+            let ptr @ abi.s0, end_p @ abi.s1
+            let sat_r @ abi.s2, bri_r @ abi.s3
+            let r_val @ abi.s4, g_val @ abi.s5
+
+            ptr := buf_in
+            end_p := dw_in
+            end_p *= dh_in
+            end_p <<= 3
+            end_p += buf_in
+            sat_r := sat_in
+            bri_r := bri_in
+
+            while ptr <u end_p do
+                r_val = mem16[ptr]
+                g_val = mem16[ptr + 2]
+                b_val = mem16[ptr + 4]
+                a_max = mem16[ptr + 6]
+                if a_max >u 4095 then
+                    a_max = 4095
+                end
+
+                // W3C CSS Filter Effects §9 saturate in BT.709 linear light
+                if sat_r ~= 256 then
+                    // y = (54 * r + 183 * g + 19 * b + 128) >> 8
+                    t0 = 54
+                    t0 *= r_val
+                    t1 = 183
+                    t1 *= g_val
+                    t0 += t1
+                    t1 = 19
+                    t1 *= b_val
+                    t0 += t1
+                    t0 += 128
+                    t0 >>= 8
+
+                    r_val -= t0
+                    r_val *= sat_r
+                    r_val += 128
+                    r_val >>>= 8
+                    r_val += t0
+
+                    g_val -= t0
+                    g_val *= sat_r
+                    g_val += 128
+                    g_val >>>= 8
+                    g_val += t0
+
+                    b_val -= t0
+                    b_val *= sat_r
+                    b_val += 128
+                    b_val >>>= 8
+                    b_val += t0
+                end
+
+                // W3C CSS Filter Effects brightness in linear light
+                if bri_r ~= 256 then
+                    r_val *= bri_r
+                    r_val += 128
+                    r_val >>>= 8
+
+                    g_val *= bri_r
+                    g_val += 128
+                    g_val >>>= 8
+
+                    b_val *= bri_r
+                    b_val += 128
+                    b_val >>>= 8
+                end
+
+                // Clamp RGB to [0 .. a_max], preserving alpha u16[3]
+                if r_val <s 0 then
+                    r_val = 0
+                elseif r_val >s a_max then
+                    r_val := a_max
+                end
+                if g_val <s 0 then
+                    g_val = 0
+                elseif g_val >s a_max then
+                    g_val := a_max
+                end
+                if b_val <s 0 then
+                    b_val = 0
+                elseif b_val >s a_max then
+                    b_val := a_max
+                end
+
+                mem16[ptr]     = r_val
+                mem16[ptr + 2] = g_val
+                mem16[ptr + 4] = b_val
+                ptr += 8
+            end
+        end
+        ret
+    end
+
 // blur_upsample_lin12(arg0=surf:*blit.BlitSurface, arg1=spec:*const BlurUpsampleSpec)
 // Half-texel bilinear linear12 -> sRGB upsample with analytic SDF rounded-corner AA clipping.
 blur_upsample_lin12:
@@ -5220,6 +5361,24 @@ blur_gaussian_css_rect:
                 a3 := rad_pk
                 invoke blur_lin12_3pass
 
+                // Optional W3C linear-light saturate + brightness color grading
+                t0:32 = mem32[spec_p + BlurGaussRectSpec.flags]
+                t1 := t0
+                t1 &= BLUR_FLAG_HAS_GRADE
+                if t1 ~= 0 then
+                    a3 := t0
+                    a3 >>= BLUR_SAT_SHIFT
+                    a3 &= BLUR_SAT_MASK
+                    a4 := t0
+                    a4 >>= BLUR_BRI_SHIFT
+                    a4 &= BLUR_BRI_MASK
+                    addr_stack @a2, frame.plan
+                    a1:32 = mem32[a2 + BlurPyramidPlan.dw]
+                    a2:32 = mem32[a2 + BlurPyramidPlan.dh]
+                    a0 := scr_p
+                    invoke blur_lin12_grade
+                end
+
                 // Bilinear upsample + analytic SDF rounded-corner AA clipped to surf.clip_*
                 addr_stack @a1, frame.us
                 mem64[a1 + BlurUpsampleSpec.src_lin12] = scr_p
@@ -5465,6 +5624,23 @@ blur_gaussian_css_rect:
                                 a4 += 1
                             end
                             a0 += 1
+                        end
+
+                        // Optional W3C linear-light saturate + brightness color grading on compacted tile
+                        t0:32 = mem32[spec_p + BlurGaussRectSpec.flags]
+                        t1 := t0
+                        t1 &= BLUR_FLAG_HAS_GRADE
+                        if t1 ~= 0 then
+                            a3 := t0
+                            a3 >>= BLUR_SAT_SHIFT
+                            a3 &= BLUR_SAT_MASK
+                            a4 := t0
+                            a4 >>= BLUR_BRI_SHIFT
+                            a4 &= BLUR_BRI_MASK
+                            a0 := scr_p
+                            a1 = mem64[stack + frame.tw_cur]
+                            a2 = mem64[stack + frame.th_cur]
+                            invoke blur_lin12_grade
                         end
 
                         // Intersect tile_surf.clip_* with original surf.clip_* and [box_x0..box_x1, box_y0..box_y1)
