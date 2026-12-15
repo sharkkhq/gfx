@@ -488,6 +488,14 @@ contract _warp_y_q6
     stack_net 0
 end
 
+contract _hint_x_stems
+    inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5
+    outputs   none
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 768
+    stack_net 0
+end
+
 contract _area_add_cell
     inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4
     outputs   none
@@ -2935,6 +2943,451 @@ _warp_y_q6:
         ret
     end
 
+// _hint_x_stems(arg0=pts_x, arg1=pts_y, arg2=fb, arg3=clens_off, arg4=ncont, arg5=npts)
+// Horizontal vertical-stem auto-hinter for small grayscale UI sizes (ppem <= 20):
+// detects near-vertical contour stems, pairs left/right edges into [0.5..3.0 px] stems,
+// snaps left edges to integer pixels and stem widths to integer pixels (>= 1 px),
+// then strictly monotonically piecewise-linearly warps all pts_x[0..npts).
+_hint_x_stems:
+    do
+        let px_in @ abi.arg0, py_in @ abi.arg1, fb_in @ abi.arg2, cl_in @ abi.arg3, nc_in @ abi.arg4, np_in @ abi.arg5
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3
+        let res @ abi.ret0
+        let t0 @ abi.t0, t1 @ abi.t1
+
+        if nc_in == 0 then
+            ret
+        end
+        if np_in <u 3 then
+            ret
+        end
+
+        // Stack arrays: 16 left edges (x, ylo, yhi = 12B * 16 = 192B), 16 right edges (192B),
+        // 16 anchor pairs (orig_x, dst_x = 8B * 16 = 128B) -> 512 B + locals < 768 B
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(l_edges: u8[192], r_edges: u8[192], anchors: u8[128], p_px: u64, p_py: u64, p_fb: u64, cl_off: u64, ncont: u64, npts: u64, n_left: u64, n_right: u64, n_anc: u64, ci: u64, c_start: u64, c_len: u64, best_j: u64, best_w: u64), align 16
+            let r_i @ abi.s0, r_j @ abi.s1, r_x0 @ abi.s2, r_y0 @ abi.s3, r_x1 @ abi.s4, r_y1 @ abi.s5
+
+            mem64[stack + frame.p_px] = px_in
+            mem64[stack + frame.p_py] = py_in
+            mem64[stack + frame.p_fb] = fb_in
+            mem64[stack + frame.cl_off] = cl_in
+            mem64[stack + frame.ncont] = nc_in
+            mem64[stack + frame.npts] = np_in
+            t0 = 0
+            mem64[stack + frame.n_left] = t0
+            mem64[stack + frame.n_right] = t0
+            mem64[stack + frame.n_anc] = t0
+            mem64[stack + frame.ci] = t0
+            mem64[stack + frame.c_start] = t0
+
+            // Pass 1: collect near-vertical contour edges (|dx| <= 6, |dy| >= 80 = 1.25 px)
+            while t0 == t0 do
+                t0 = mem64[stack + frame.ci]
+                t1 = mem64[stack + frame.ncont]
+                if t0 >=u t1 then
+                    break
+                end
+                a0 = mem64[stack + frame.p_fb]
+                a1 = mem64[stack + frame.cl_off]
+                t1 := t0
+                t1 <<= 1
+                a1 += t1
+                invoke math.read_le16_u
+                mem64[stack + frame.c_len] = res
+
+                r_i = 0
+                while r_i <u res do
+                    r_j := r_i
+                    r_j += 1
+                    t1 = mem64[stack + frame.c_len]
+                    if r_j >=u t1 then
+                        r_j = 0
+                    end
+                    t0 = mem64[stack + frame.c_start]
+                    a2 := t0
+                    a2 += r_i
+                    a3 := t0
+                    a3 += r_j
+
+                    t0 = mem64[stack + frame.p_px]
+                    r_x0:32 = mem32[t0 + a2 * 4]
+                    r_x0 <<= 32
+                    r_x0 >>>= 32
+                    r_x1:32 = mem32[t0 + a3 * 4]
+                    r_x1 <<= 32
+                    r_x1 >>>= 32
+
+                    t1 := r_x1
+                    t1 -= r_x0
+                    if t1 <s 0 then
+                        t1 = -t1
+                    end
+                    if t1 <=s 4 then
+                        t0 = mem64[stack + frame.p_py]
+                        r_y0:32 = mem32[t0 + a2 * 4]
+                        r_y0 <<= 32
+                        r_y0 >>>= 32
+                        r_y1:32 = mem32[t0 + a3 * 4]
+                        r_y1 <<= 32
+                        r_y1 >>>= 32
+
+                        t1 := r_y1
+                        t1 -= r_y0
+                        a0 := r_x0
+                        a0 += r_x1
+                        a0 >>>= 1       // avg x
+
+                        if t1 >=s 80 then
+                            // Upward edge (dy > 0) = left side of CW TTF dark stem
+                            t0 = mem64[stack + frame.n_left]
+                            if t0 <u 16 then
+                                addr_stack @a1, frame.l_edges
+                                a2 := t0
+                                a2 <<= 3
+                                a3 := t0
+                                a3 <<= 2
+                                a2 += a3        // t0 * 12
+                                a1 += a2
+                                mem32[a1 + 0] = a0:32
+                                mem32[a1 + 4] = r_y0:32
+                                mem32[a1 + 8] = r_y1:32
+                                t0 += 1
+                                mem64[stack + frame.n_left] = t0
+                            end
+                        elseif t1 <s 0 then
+                            t1 = -t1
+                            if t1 >=s 80 then
+                                // Downward edge (dy < 0) = right side of CW TTF dark stem
+                                t0 = mem64[stack + frame.n_right]
+                                if t0 <u 16 then
+                                    addr_stack @a1, frame.r_edges
+                                    a2 := t0
+                                    a2 <<= 3
+                                    a3 := t0
+                                    a3 <<= 2
+                                    a2 += a3        // t0 * 12
+                                    a1 += a2
+                                    mem32[a1 + 0] = a0:32
+                                    mem32[a1 + 4] = r_y1:32
+                                    mem32[a1 + 8] = r_y0:32
+                                    t0 += 1
+                                    mem64[stack + frame.n_right] = t0
+                                end
+                            end
+                        end
+                    end
+                    res = mem64[stack + frame.c_len]
+                    r_i += 1
+                end
+
+                t0 = mem64[stack + frame.c_start]
+                t1 = mem64[stack + frame.c_len]
+                t0 += t1
+                mem64[stack + frame.c_start] = t0
+                t0 = mem64[stack + frame.ci]
+                t0 += 1
+                mem64[stack + frame.ci] = t0
+            end
+
+            t0 = mem64[stack + frame.n_left]
+            t1 = mem64[stack + frame.n_right]
+            if t0 == 0 then
+                goto .done
+            end
+            if t1 == 0 then
+                goto .done
+            end
+
+            // Pass 2: pair each left edge with nearest overlapping right edge in [32 .. 192] (0.5 .. 3.0 px)
+            r_i = 0
+            while r_i == r_i do
+                t0 = mem64[stack + frame.n_left]
+                if r_i >=u t0 then
+                    break
+                end
+                addr_stack @a1, frame.l_edges
+                a2 := r_i
+                a2 <<= 3
+                a3 := r_i
+                a3 <<= 2
+                a2 += a3
+                a1 += a2
+                r_x0:32 = mem32[a1 + 0]
+                r_x0 <<= 32
+                r_x0 >>>= 32
+                r_y0:32 = mem32[a1 + 4]
+                r_y0 <<= 32
+                r_y0 >>>= 32
+                r_y1:32 = mem32[a1 + 8]
+                r_y1 <<= 32
+                r_y1 >>>= 32
+
+                movi @t0, 999999
+                mem64[stack + frame.best_w] = t0
+                t0 = 99
+                mem64[stack + frame.best_j] = t0
+
+                r_j = 0
+                while r_j == r_j do
+                    t0 = mem64[stack + frame.n_right]
+                    if r_j >=u t0 then
+                        break
+                    end
+                    addr_stack @a1, frame.r_edges
+                    a2 := r_j
+                    a2 <<= 3
+                    a3 := r_j
+                    a3 <<= 2
+                    a2 += a3
+                    a1 += a2
+                    r_x1:32 = mem32[a1 + 0]
+                    r_x1 <<= 32
+                    r_x1 >>>= 32
+                    t1 := r_x1
+                    t1 -= r_x0
+                    if t1 >=s 32 then
+                        if t1 <=s 192 then
+                            // Check vertical overlap: max(yloL, yloR) < min(yhiL, yhiR)
+                            a2:32 = mem32[a1 + 4]
+                            a2 <<= 32
+                            a2 >>>= 32
+                            a3:32 = mem32[a1 + 8]
+                            a3 <<= 32
+                            a3 >>>= 32
+                            if a2 <s r_y0 then
+                                a2 := r_y0
+                            end
+                            if a3 >s r_y1 then
+                                a3 := r_y1
+                            end
+                            if a2 <s a3 then
+                                t0 = mem64[stack + frame.best_w]
+                                if t1 <s t0 then
+                                    mem64[stack + frame.best_w] = t1
+                                    mem64[stack + frame.best_j] = r_j
+                                end
+                            end
+                        end
+                    end
+                    r_j += 1
+                end
+
+                t0 = mem64[stack + frame.best_j]
+                if t0 <u 16 then
+                    r_j = mem64[stack + frame.best_w]   // stem width w_q6
+                    r_x1 := r_x0
+                    r_x1 += r_j                         // orig xR
+
+                    // Snap xL' = (xL + 24) & ~63; sw' = max(64, (w + 32) & ~63); xR' = xL' + sw'
+                    a0 := r_x0
+                    a0 += 24
+                    a0 >>>= 6
+                    a0 <<= 6                            // dst xL'
+
+                    a1 := r_j
+                    a1 += 32
+                    a1 >>>= 6
+                    a1 <<= 6
+                    if a1 <s 64 then
+                        a1 = 64
+                    end
+                    a2 := a0
+                    a2 += a1                            // dst xR'
+
+                    t1 = mem64[stack + frame.n_anc]
+                    if t1 <=u 14 then
+                        addr_stack @a3, frame.anchors
+                        t0 := t1
+                        t0 <<= 3
+                        a3 += t0
+                        mem32[a3 + 0] = r_x0:32
+                        mem32[a3 + 4] = a0:32
+                        mem32[a3 + 8] = r_x1:32
+                        mem32[a3 + 12] = a2:32
+                        t1 += 2
+                        mem64[stack + frame.n_anc] = t1
+                    end
+                end
+                r_i += 1
+            end
+
+            t0 = mem64[stack + frame.n_anc]
+            if t0 <u 2 then
+                goto .done
+            end
+
+            // Pass 3: insertion sort anchors[0..n_anc) by orig_x
+            r_i = 1
+            while r_i <u t0 do
+                addr_stack @a3, frame.anchors
+                a1 := r_i
+                a1 <<= 3
+                a3 += a1
+                r_x0:32 = mem32[a3 + 0]
+                r_x0 <<= 32
+                r_x0 >>>= 32
+                r_y0:32 = mem32[a3 + 4]
+                r_y0 <<= 32
+                r_y0 >>>= 32
+                r_j := r_i
+                while r_j >u 0 do
+                    addr_stack @a3, frame.anchors
+                    a0 := r_j
+                    a0 -= 1
+                    a0 <<= 3
+                    a3 += a0
+                    r_x1:32 = mem32[a3 + 0]
+                    r_x1 <<= 32
+                    r_x1 >>>= 32
+                    if r_x1 <=s r_x0 then
+                        break
+                    end
+                    r_y1:32 = mem32[a3 + 4]
+                    mem32[a3 + 8] = r_x1:32
+                    mem32[a3 + 12] = r_y1:32
+                    r_j -= 1
+                end
+                addr_stack @a3, frame.anchors
+                a1 := r_j
+                a1 <<= 3
+                a3 += a1
+                mem32[a3 + 0] = r_x0:32
+                mem32[a3 + 4] = r_y0:32
+                r_i += 1
+            end
+
+            // Deduplicate & enforce strict monotonicity (orig_x > prev_orig + 16 and dst_x > prev_dst)
+            r_j = 1     // write cursor
+            r_i = 1     // read cursor
+            while r_i <u t0 do
+                addr_stack @a3, frame.anchors
+                a0 := r_j
+                a0 -= 1
+                a0 <<= 3
+                a2 := a3
+                a2 += a0
+                r_x0:32 = mem32[a2 + 0]
+                r_x0 <<= 32
+                r_x0 >>>= 32
+                r_y0:32 = mem32[a2 + 4]
+                r_y0 <<= 32
+                r_y0 >>>= 32
+                a1 := r_i
+                a1 <<= 3
+                a3 += a1
+                r_x1:32 = mem32[a3 + 0]
+                r_x1 <<= 32
+                r_x1 >>>= 32
+                r_y1:32 = mem32[a3 + 4]
+                r_y1 <<= 32
+                r_y1 >>>= 32
+                a1 := r_x0
+                a1 += 16
+                if r_x1 >s a1 then
+                    if r_y1 >s r_y0 then
+                        mem32[a2 + 8] = r_x1:32
+                        mem32[a2 + 12] = r_y1:32
+                        r_j += 1
+                    end
+                end
+                r_i += 1
+            end
+            mem64[stack + frame.n_anc] = r_j
+            if r_j <u 2 then
+                goto .done
+            end
+
+            // Pass 4: piecewise-linearly warp every pts_x[0..npts)
+            r_i = 0
+            while r_i == r_i do
+                t0 = mem64[stack + frame.npts]
+                if r_i >=u t0 then
+                    break
+                end
+                t1 = mem64[stack + frame.p_px]
+                r_x0:32 = mem32[t1 + r_i * 4]
+                r_x0 <<= 32
+                r_x0 >>>= 32
+
+                addr_stack @a3, frame.anchors
+                r_y0:32 = mem32[a3 + 0]
+                r_y0 <<= 32
+                r_y0 >>>= 32
+                if r_x0 <=s r_y0 then
+                    // Below first anchor: constant shift
+                    r_y1:32 = mem32[a3 + 4]
+                    r_y1 <<= 32
+                    r_y1 >>>= 32
+                    r_x0 -= r_y0
+                    r_x0 += r_y1
+                else
+                    t0 = mem64[stack + frame.n_anc]
+                    a0 := t0
+                    a0 -= 1
+                    a1 := a0
+                    a1 <<= 3
+                    a2 := a3
+                    a2 += a1
+                    r_x1:32 = mem32[a2 + 0]
+                    r_x1 <<= 32
+                    r_x1 >>>= 32
+                    if r_x0 >=s r_x1 then
+                        // Above last anchor: constant shift
+                        r_y1:32 = mem32[a2 + 4]
+                        r_y1 <<= 32
+                        r_y1 >>>= 32
+                        r_x0 -= r_x1
+                        r_x0 += r_y1
+                    else
+                        // Find interval [anchors[k], anchors[k+1]]
+                        r_j = 0
+                        while r_j <u a0 do
+                            addr_stack @a3, frame.anchors
+                            a1 := r_j
+                            a1 <<= 3
+                            a3 += a1
+                            r_x1:32 = mem32[a3 + 8]
+                            r_x1 <<= 32
+                            r_x1 >>>= 32
+                            if r_x0 <=s r_x1 then
+                                r_y0:32 = mem32[a3 + 0]
+                                r_y0 <<= 32
+                                r_y0 >>>= 32
+                                a2:32 = mem32[a3 + 4]
+                                a2 <<= 32
+                                a2 >>>= 32
+                                r_y1:32 = mem32[a3 + 12]
+                                r_y1 <<= 32
+                                r_y1 >>>= 32
+                                // warped = dst0 + ((x - src0) * (dst1 - dst0) + (src1 - src0)/2) / (src1 - src0)
+                                a1 := r_x1
+                                a1 -= r_y0          // span = src1 - src0 > 0
+                                a0 := r_x0
+                                a0 -= r_y0
+                                r_y1 -= a2          // dspan = dst1 - dst0
+                                a0 *= r_y1
+                                t0 := a1
+                                t0 >>>= 1
+                                a0 += t0
+                                r_x1 := a2          // preserve dst0 across call
+                                invoke math.divide_signed_64
+                                r_x0 := res
+                                r_x0 += r_x1
+                                break
+                            end
+                            r_j += 1
+                        end
+                    end
+                end
+                t1 = mem64[stack + frame.p_px]
+                mem32[t1 + r_i * 4] = r_x0:32
+                r_i += 1
+            end
+        .done:
+        end
+        ret
+    end
+
 // _area_add_cell(arg0=grid, arg1=roff, arg2=ix, arg3=fx_sum, arg4=cdy)
 _area_add_cell:
     do
@@ -4003,6 +4456,49 @@ _raster_outline_to_slot:
                     mem64[stack + frame.max_y] = r_y
                 end
                 r_idx += 1
+            end
+
+            // Horizontal vertical-stem grid fitting for small grayscale UI sizes (ppem <= 20)
+            t0 = mem64[stack + frame.do_hint]
+            if t0 ~= 0 then
+                t1 = mem64[stack + frame.mode]
+                if t1 == MODE_GRAY then
+                    a3 = mem64[stack + frame.req]
+                    t0:32 = mem32[a3 + RastRequest.ppem_q6]
+                    movi @t1, 20 * 64
+                    if t0 <=u t1 then
+                        a0 = mem64[stack + frame.pts_x]
+                        a1 = mem64[stack + frame.pts_y]
+                        a2 = mem64[stack + frame.fb]
+                        a3 = mem64[stack + frame.clens_off]
+                        a4 = mem64[stack + frame.ncont]
+                        a5 = mem64[stack + frame.npts]
+                        invoke _hint_x_stems
+
+                        // Recompute min_x / max_x after X stem warping
+                        movi @t0, 0x7FFFFFFF
+                        mem64[stack + frame.min_x] = t0
+                        movi @t0, -0x7FFFFFFF
+                        mem64[stack + frame.max_x] = t0
+                        r_idx = 0
+                        a0 = mem64[stack + frame.pts_x]
+                        a1 = mem64[stack + frame.npts]
+                        while r_idx <u a1 do
+                            r_x:32 = mem32[a0 + r_idx * 4]
+                            r_x <<= 32
+                            r_x >>>= 32
+                            t0 = mem64[stack + frame.min_x]
+                            if r_x <s t0 then
+                                mem64[stack + frame.min_x] = r_x
+                            end
+                            t0 = mem64[stack + frame.max_x]
+                            if r_x >s t0 then
+                                mem64[stack + frame.max_x] = r_x
+                            end
+                            r_idx += 1
+                        end
+                    end
+                end
             end
 
             // Compute tight pixel bounding box (+1 px pad; LCD aligns to 3 subpixels + FIR halo)
@@ -6806,7 +7302,7 @@ measure_text:
             ret
         end
 
-        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(svc: u64, txt: u64, len: u64, face: u64, met_base: u64, pri_upem: u64, s16: u64, flags: u64, cell_w: u64, use_kern: u64, count_g: u64, ppem_q6: u64, fb_fb: u64, fb_met_base: u64, fb_upem: u64), align 16
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(svc: u64, txt: u64, len: u64, face: u64, met_base: u64, pri_upem: u64, s16: u64, flags: u64, cell_w: u64, use_kern: u64, count_g: u64, ppem_q6: u64, fb_fb: u64, fb_met_base: u64, fb_upem: u64, snap_x: u64), align 16
             let fb @ abi.s0, pos @ abi.s1, pen_fu @ abi.s2, prev_g @ abi.s3, cur_g @ abi.s4, cp_r @ abi.s5
 
             mem64[stack + frame.svc] = svc_in
@@ -6927,6 +7423,18 @@ measure_text:
             pos = 0
             t0 = 0
             mem64[stack + frame.count_g] = t0
+            // snap_x = 1 for hinted grayscale <= 20 ppem (matches draw_text integer pixel advances)
+            a0 = mem64[stack + frame.flags]
+            movi @a1, FLAG_LCD_RGB | FLAG_NO_HINT | FLAG_MONO_GRID
+            a0 &= a1
+            if a0 == 0 then
+                a0 = mem64[stack + frame.ppem_q6]
+                movi @a1, 20 * 64
+                if a0 <=u a1 then
+                    t0 = 1
+                end
+            end
+            mem64[stack + frame.snap_x] = t0
 
             t0 = mem64[stack + frame.len]
             while pos <u t0 do
@@ -6972,6 +7480,7 @@ measure_text:
                     mem64[stack + frame.count_g] = t1
                     movi @prev_g, 0xFFFFFFFF
                 elseif a2 == 0 then
+                    a3 = 0
                     t0 = mem64[stack + frame.use_kern]
                     if t0 ~= 0 then
                         movi @t1, 0xFFFFFFFF
@@ -6980,7 +7489,7 @@ measure_text:
                             a1 := prev_g
                             a2 := cur_g
                             invoke _kern_lookup
-                            pen_fu += res
+                            a3 := res
                         end
                     end
                     // Read GlyphEntry.advance_w at met_base + cur_g * 24
@@ -6993,7 +7502,29 @@ measure_text:
                     t0 = mem64[stack + frame.met_base]
                     a1 += t0
                     invoke math.read_le16_u
-                    pen_fu += res
+                    t0 = mem64[stack + frame.snap_x]
+                    if t0 ~= 0 then
+                        a1 := res           // preserve adv_fu across a0/res alias on aapcs64
+                        t1 = mem64[stack + frame.s16]
+                        a0 := a1
+                        a0 += a3
+                        a0 *= t1
+                        movi @t0, 32768
+                        a0 += t0
+                        a0 >>>= 16
+                        a0 += 32
+                        a0 >>>= 6
+                        a0 <<= 6
+                        if a1 >u 0 then
+                            if a0 <s 64 then
+                                a0 = 64
+                            end
+                        end
+                        pen_fu += a0
+                    else
+                        pen_fu += a3
+                        pen_fu += res
+                    end
                     prev_g := cur_g
                 else
                     // Fallback glyph advance converted to primary upem
@@ -7017,7 +7548,27 @@ measure_text:
                         a0 += t0
                         invoke math.divide_unsigned_64
                     end
-                    pen_fu += res
+                    t0 = mem64[stack + frame.snap_x]
+                    if t0 ~= 0 then
+                        a1 := res           // preserve adv_fu across a0/res alias on aapcs64
+                        t1 = mem64[stack + frame.s16]
+                        a0 := a1
+                        a0 *= t1
+                        movi @t0, 32768
+                        a0 += t0
+                        a0 >>>= 16
+                        a0 += 32
+                        a0 >>>= 6
+                        a0 <<= 6
+                        if a1 >u 0 then
+                            if a0 <s 64 then
+                                a0 = 64
+                            end
+                        end
+                        pen_fu += a0
+                    else
+                        pen_fu += res
+                    end
                     movi @prev_g, 0xFFFFFFFF
                 end
                 t0 = mem64[stack + frame.len]
@@ -7031,10 +7582,15 @@ measure_text:
                 res *= t1
                 res <<= 6
             else
-                t1 = mem64[stack + frame.s16]
-                res := pen_fu
-                res *= t1
-                res >>>= 16
+                t0 = mem64[stack + frame.snap_x]
+                if t0 ~= 0 then
+                    res := pen_fu
+                else
+                    t1 = mem64[stack + frame.s16]
+                    res := pen_fu
+                    res *= t1
+                    res >>>= 16
+                end
             end
         end
         ret
@@ -7082,7 +7638,7 @@ draw_text:
             ret
         end
 
-        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(req: u8[40], svc: u64, surf: u64, txt: u64, len: u64, face: u64, face_len: u64, ppem_q6: u64, x0_q6: u64, base_y: u64, fg_argb: u64, flags: u64, eff_flags: u64, cell_w: u64, pri_upem: u64, s16: u64, met_base: u64, mode: u64, use_kern: u64, cell_i: u64, cur_x_q6: u64, fb_fb: u64, fb_flen: u64, fb_ftag: u64, fb_met_base: u64, fb_upem: u64, use_fb: u64), align 16
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(req: u8[40], svc: u64, surf: u64, txt: u64, len: u64, face: u64, face_len: u64, ppem_q6: u64, x0_q6: u64, base_y: u64, fg_argb: u64, flags: u64, eff_flags: u64, cell_w: u64, pri_upem: u64, s16: u64, met_base: u64, mode: u64, use_kern: u64, cell_i: u64, cur_x_q6: u64, fb_fb: u64, fb_flen: u64, fb_ftag: u64, fb_met_base: u64, fb_upem: u64, use_fb: u64, snap_x: u64), align 16
             let fb @ abi.s0, pos @ abi.s1, pen_fu @ abi.s2, prev_g @ abi.s3, cur_g @ abi.s4, cp_r @ abi.s5
 
             mem64[stack + frame.svc] = svc_in
@@ -7291,6 +7847,23 @@ draw_text:
             end
             mem64[stack + frame.eff_flags] = t0
 
+            // snap_x = 1 for hinted grayscale <= 20 ppem (FreeType-grade integer pixel advances & origins)
+            t1 = 0
+            a0 = mem64[stack + frame.mode]
+            if a0 == MODE_GRAY then
+                a0 = mem64[stack + frame.flags]
+                movi @a1, FLAG_NO_HINT | FLAG_MONO_GRID
+                a0 &= a1
+                if a0 == 0 then
+                    a0 = mem64[stack + frame.ppem_q6]
+                    movi @a1, 20 * 64
+                    if a0 <=u a1 then
+                        t1 = 1
+                    end
+                end
+            end
+            mem64[stack + frame.snap_x] = t1
+
             // Pre-fill constant fields of stack-local RastRequest
             addr_stack @a0, frame.req
             t0 = mem64[stack + frame.ppem_q6]
@@ -7400,6 +7973,7 @@ draw_text:
                     a1 += t0
                     mem64[stack + frame.cur_x_q6] = a1
                 else
+                    a3 = 0
                     t0 = mem64[stack + frame.use_fb]
                     if t0 == 0 then
                         t0 = mem64[stack + frame.use_kern]
@@ -7411,26 +7985,75 @@ draw_text:
                                 a2 := cur_g
                                 mem64[stack + frame.cur_x_q6] = a4
                                 invoke _kern_lookup
-                                pen_fu += res
+                                a3 := res
                                 a4 = mem64[stack + frame.cur_x_q6]
                             end
                         end
                     end
-                    t0 := pen_fu
-                    t1 = mem64[stack + frame.s16]
-                    t0 *= t1
-                    t0 >>>= 16
-                    t1 = mem64[stack + frame.x0_q6]
-                    t0 += t1
-                    mem64[stack + frame.cur_x_q6] = t0
-                    pen_fu += a4
+                    t0 = mem64[stack + frame.snap_x]
+                    if t0 ~= 0 then
+                        // Integer-rounded kerning & per-glyph advance in 26.6 (pen_fu stores pen_q6)
+                        t1 = mem64[stack + frame.s16]
+                        a0 := a3
+                        a0 *= t1
+                        movi @t0, 32768
+                        a0 += t0
+                        a0 >>>= 16
+                        a0 += 32
+                        a0 >>>= 6
+                        a0 <<= 6
+                        pen_fu += a0
+                        t0 = mem64[stack + frame.x0_q6]
+                        t0 += pen_fu
+                        mem64[stack + frame.cur_x_q6] = t0
+
+                        a0 := a4
+                        a0 *= t1
+                        movi @t0, 32768
+                        a0 += t0
+                        a0 >>>= 16
+                        a0 += 32
+                        a0 >>>= 6
+                        a0 <<= 6
+                        if a4 >u 0 then
+                            if a0 <s 64 then
+                                a0 = 64
+                            end
+                        end
+                        pen_fu += a0
+                    else
+                        pen_fu += a3
+                        t0 := pen_fu
+                        t1 = mem64[stack + frame.s16]
+                        t0 *= t1
+                        t0 >>>= 16
+                        t1 = mem64[stack + frame.x0_q6]
+                        t0 += t1
+                        mem64[stack + frame.cur_x_q6] = t0
+                        pen_fu += a4
+                    end
                 end
 
                 if cp_r >u 32 then
-                    // Quantize raster origin to 4 subpixel X phases (0, 1/4, 1/2, 3/4 px)
+                    // Snap to integer pixel X when hinted grayscale <= 20 ppem or FLAG_MONO_GRID; else 4 subpixel X phases
                     t0 = mem64[stack + frame.flags]
-                    t0 &= FLAG_MONO_GRID
-                    if t0 ~= 0 then
+                    a0 := t0
+                    a0 &= FLAG_MONO_GRID
+                    if a0 == 0 then
+                        t1 = mem64[stack + frame.mode]
+                        if t1 == MODE_GRAY then
+                            t1 := t0
+                            t1 &= FLAG_NO_HINT
+                            if t1 == 0 then
+                                t0 = mem64[stack + frame.ppem_q6]
+                                movi @t1, 20 * 64
+                                if t0 <=u t1 then
+                                    a0 = 1
+                                end
+                            end
+                        end
+                    end
+                    if a0 ~= 0 then
                         a2 = 0      // phase = 0
                         a3 = mem64[stack + frame.cur_x_q6]
                         a3 += 32
@@ -7514,12 +8137,19 @@ draw_text:
                 t1 = mem64[stack + frame.x0_q6]
                 res += t1
             else
-                t1 = mem64[stack + frame.s16]
-                res := pen_fu
-                res *= t1
-                res >>>= 16
-                t1 = mem64[stack + frame.x0_q6]
-                res += t1
+                t0 = mem64[stack + frame.snap_x]
+                if t0 ~= 0 then
+                    res := pen_fu
+                    t1 = mem64[stack + frame.x0_q6]
+                    res += t1
+                else
+                    t1 = mem64[stack + frame.s16]
+                    res := pen_fu
+                    res *= t1
+                    res >>>= 16
+                    t1 = mem64[stack + frame.x0_q6]
+                    res += t1
+                end
             end
         end
         ret
