@@ -171,7 +171,7 @@ contract draw_bordered_box_ex
     inputs    abi.arg0, abi.arg1
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
-    stack_max 384
+    stack_max 400
     stack_net 0
 end
 
@@ -180,7 +180,7 @@ contract _draw_box_impl
     inputs    abi.arg0, abi.arg1, abi.arg2
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
-    stack_max 464
+    stack_max 480
     stack_net 0
 end
 
@@ -190,7 +190,7 @@ contract draw_rounded_box
     inputs    abi.arg0, abi.arg1
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
-    stack_max 464
+    stack_max 480
     stack_net 0
 end
 
@@ -200,7 +200,7 @@ contract draw_bordered_box
     inputs    abi.arg0, abi.arg1
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
-    stack_max 464
+    stack_max 480
     stack_net 0
 end
 
@@ -220,8 +220,8 @@ end
 contract blit_retina
     inputs    abi.arg0, abi.arg1
     outputs   none
-    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
-    stack_max 768
+    clobbers  abi.volatile_gp, flags
+    stack_max 896
     stack_net 0
 end
 

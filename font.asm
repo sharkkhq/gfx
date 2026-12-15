@@ -539,8 +539,8 @@ end
 contract _ensure_msdf_chunk
     inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4
     outputs   abi.ret0
-    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret1, abi.t0, abi.t1, flags
-    stack_max 384
+    clobbers  abi.volatile_gp, flags
+    stack_max 512
     stack_net 0
 end
 
@@ -555,15 +555,15 @@ end
 contract _raster_msdf_to_slot
     inputs    abi.arg0, abi.arg1, abi.arg2
     outputs   abi.ret0
-    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret1, abi.t0, abi.t1, flags
-    stack_max 832
+    clobbers  abi.volatile_gp, flags
+    stack_max 896
     stack_net 0
 end
 
 contract _get_glyph_slot
     inputs    abi.arg0, abi.arg1
     outputs   abi.ret0
-    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret1, abi.t0, abi.t1, flags
+    clobbers  abi.volatile_gp, flags
     stack_max 1792
     stack_net 0
 end
@@ -663,7 +663,7 @@ end
 contract draw_text
     inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4
     outputs   abi.ret0
-    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret1, abi.t0, abi.t1, flags
+    clobbers  abi.volatile_gp, flags
     stack_max 2304
     stack_net 0
 end
