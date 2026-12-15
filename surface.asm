@@ -151,6 +151,31 @@ assert CrossfadeRectSpec.height        == 32
 assert CrossfadeRectSpec.alpha_u8      == 36
 assert CrossfadeRectSpec._pad          == 40
 
+// Analytic rounded-corner interior clipping specification (40 bytes, align 8)
+struct CornerClipSpec, layout=c
+    x:          i32     // +0  inner clip rect left (px)
+    y:          i32     // +4  inner clip rect top (px)
+    width:      i32     // +8  inner clip rect width (px)
+    height:     i32     // +12 inner clip rect height (px)
+    radius_tl:  u32     // +16 inner top-left corner radius (px)
+    radius_tr:  u32     // +20 inner top-right corner radius (px)
+    radius_br:  u32     // +24 inner bottom-right corner radius (px)
+    radius_bl:  u32     // +28 inner bottom-left corner radius (px)
+    buf:        u64     // +32 caller-owned *u32 scratch buffer
+end
+
+assert CornerClipSpec.SIZE      == 40
+assert CornerClipSpec.ALIGN     == 8
+assert CornerClipSpec.x         == 0
+assert CornerClipSpec.y         == 4
+assert CornerClipSpec.width     == 8
+assert CornerClipSpec.height    == 12
+assert CornerClipSpec.radius_tl == 16
+assert CornerClipSpec.radius_tr == 20
+assert CornerClipSpec.radius_br == 24
+assert CornerClipSpec.radius_bl == 28
+assert CornerClipSpec.buf       == 32
+
 // ============================================================================
 // Machine-Checked Routine Contracts
 // ============================================================================
@@ -239,6 +264,36 @@ end
 // hydro: function draw_traffic_light_glyph(surf: *blit.BlitSurface, dx: i32, dy: i32, dot_px: i32, kind: u32, glyph_argb: u32)
 contract draw_traffic_light_glyph
     inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5
+    outputs   none
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 384
+    stack_net 0
+end
+
+// corner_clip_bytes(spec: *const CornerClipSpec) -> bytes: u64
+// hydro: function corner_clip_bytes(spec: *const CornerClipSpec): u64
+contract corner_clip_bytes
+    inputs    abi.arg0
+    outputs   abi.ret0
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.t0, abi.t1, flags
+    stack_max 0
+    stack_net 0
+end
+
+// corner_clip_save(surf: *const blit.BlitSurface, spec: *const CornerClipSpec)
+// hydro: function corner_clip_save(surf: *const blit.BlitSurface, spec: *const CornerClipSpec)
+contract corner_clip_save
+    inputs    abi.arg0, abi.arg1
+    outputs   none
+    clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
+    stack_max 192
+    stack_net 0
+end
+
+// corner_clip_restore(surf: *blit.BlitSurface, spec: *const CornerClipSpec)
+// hydro: function corner_clip_restore(surf: *blit.BlitSurface, spec: *const CornerClipSpec)
+contract corner_clip_restore
+    inputs    abi.arg0, abi.arg1
     outputs   none
     clobbers  abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4, abi.arg5, abi.ret0, abi.ret1, abi.t0, abi.t1, flags
     stack_max 384
@@ -4519,6 +4574,613 @@ draw_traffic_light_glyph:
                 t0 += 1
                 mem64[stack + frame.sy] = t0
                 t1 = mem64[stack + frame.y1]
+            end
+        .ret:
+        end
+        ret
+    end
+
+// ============================================================================
+// Analytic Rounded-Corner Interior Clipping Engine
+// ============================================================================
+
+// corner_clip_bytes(spec: *const CornerClipSpec) -> bytes: u64
+// Computes the exact scratch-buffer size in bytes needed by corner_clip_save/restore.
+corner_clip_bytes:
+    do
+        let spec_in @ abi.arg0, max_r @ abi.arg1, sum @ abi.arg2
+        let res @ abi.ret0
+        let t0 @ abi.t0, t1 @ abi.t1
+
+        if spec_in == 0 then
+            res = 0
+            ret
+        end
+
+        t0:32 = mem32[spec_in + CornerClipSpec.width]
+        t0 <<= 32
+        t0 >>>= 32
+        if t0 <=s 0 then
+            res = 0
+            ret
+        end
+
+        t1:32 = mem32[spec_in + CornerClipSpec.height]
+        t1 <<= 32
+        t1 >>>= 32
+        if t1 <=s 0 then
+            res = 0
+            ret
+        end
+
+        max_r := t0
+        if t1 <s max_r then
+            max_r := t1
+        end
+        max_r >>= 1
+        movi @t0, 65535
+        if max_r >u t0 then
+            max_r := t0
+        end
+
+        sum = 0
+
+        t0:32 = mem32[spec_in + CornerClipSpec.radius_tl]
+        if t0 >u max_r then
+            t0 := max_r
+        end
+        t0 *= t0
+        sum += t0
+
+        t0:32 = mem32[spec_in + CornerClipSpec.radius_tr]
+        if t0 >u max_r then
+            t0 := max_r
+        end
+        t0 *= t0
+        sum += t0
+
+        t0:32 = mem32[spec_in + CornerClipSpec.radius_br]
+        if t0 >u max_r then
+            t0 := max_r
+        end
+        t0 *= t0
+        sum += t0
+
+        t0:32 = mem32[spec_in + CornerClipSpec.radius_bl]
+        if t0 >u max_r then
+            t0 := max_r
+        end
+        t0 *= t0
+        sum += t0
+
+        res := sum
+        res <<= 2
+        ret
+    end
+
+// corner_clip_save(surf: *const blit.BlitSurface, spec: *const CornerClipSpec)
+// Saves the 4 corner patches (TL, TR, BR, BL) from surf into caller-owned spec.buf.
+corner_clip_save:
+    do
+        let surf_in @ abi.arg0, spec_in @ abi.arg1
+        let t0 @ abi.t0, t1 @ abi.t1
+
+        if surf_in == 0 then
+            ret
+        end
+        if spec_in == 0 then
+            ret
+        end
+
+        frame save abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pixels: u64, sw: u64, sh: u64, stride: u64, rx: i64, ry: i64, rw: i64, rh: i64, ox: i64, oy: i64, r_tl: u32, r_tr: u32, r_br: u32, r_bl: u32, corner: u32), align 16
+            let buf_ptr @ abi.s0, lx @ abi.s1, ly @ abi.s2
+            let r_cur @ abi.s3, row_ptr @ abi.s4, py @ abi.s5
+
+            buf_ptr = mem64[spec_in + CornerClipSpec.buf]
+            if buf_ptr == 0 then
+                goto .ret
+            end
+
+            t0 = mem64[surf_in + blit.BlitSurface.pixels]
+            if t0 == 0 then
+                goto .ret
+            end
+            mem64[stack + frame.pixels] = t0
+
+            t0:32 = mem32[surf_in + blit.BlitSurface.width]
+            mem64[stack + frame.sw] = t0
+            t1:32 = mem32[surf_in + blit.BlitSurface.stride_px]
+            if t1 <u t0 then
+                goto .ret
+            end
+            mem64[stack + frame.stride] = t1
+
+            t0:32 = mem32[surf_in + blit.BlitSurface.height]
+            mem64[stack + frame.sh] = t0
+
+            // Load & validate rect dimensions (sign-extend i32)
+            t0:32 = mem32[spec_in + CornerClipSpec.width]
+            t0 <<= 32
+            t0 >>>= 32
+            if t0 <=s 0 then
+                goto .ret
+            end
+            mem64[stack + frame.rw] = t0
+
+            t1:32 = mem32[spec_in + CornerClipSpec.height]
+            t1 <<= 32
+            t1 >>>= 32
+            if t1 <=s 0 then
+                goto .ret
+            end
+            mem64[stack + frame.rh] = t1
+
+            // max_r = min(min(rw, rh) >> 1, 65535)
+            if t1 <s t0 then
+                t0 := t1
+            end
+            t0 >>= 1
+            movi @t1, 65535
+            if t0 >u t1 then
+                t0 := t1
+            end
+
+            // Clamp all 4 corner radii
+            t1:32 = mem32[spec_in + CornerClipSpec.radius_tl]
+            if t1 >u t0 then
+                t1 := t0
+            end
+            mem32[stack + frame.r_tl] = t1:32
+
+            t1:32 = mem32[spec_in + CornerClipSpec.radius_tr]
+            if t1 >u t0 then
+                t1 := t0
+            end
+            mem32[stack + frame.r_tr] = t1:32
+
+            t1:32 = mem32[spec_in + CornerClipSpec.radius_br]
+            if t1 >u t0 then
+                t1 := t0
+            end
+            mem32[stack + frame.r_br] = t1:32
+
+            t1:32 = mem32[spec_in + CornerClipSpec.radius_bl]
+            if t1 >u t0 then
+                t1 := t0
+            end
+            mem32[stack + frame.r_bl] = t1:32
+
+            // Load rect origin (sign-extend i32)
+            t0:32 = mem32[spec_in + CornerClipSpec.x]
+            t0 <<= 32
+            t0 >>>= 32
+            mem64[stack + frame.rx] = t0
+
+            t0:32 = mem32[spec_in + CornerClipSpec.y]
+            t0 <<= 32
+            t0 >>>= 32
+            mem64[stack + frame.ry] = t0
+
+            // Iterate corners 0=TL, 1=TR, 2=BR, 3=BL
+            t0 = 0
+            mem32[stack + frame.corner] = t0:32
+            while t0 <u 4 do
+                if t0 == 0 then
+                    r_cur:32 = mem32[stack + frame.r_tl]
+                    t1 = mem64[stack + frame.rx]
+                    mem64[stack + frame.ox] = t1
+                    t1 = mem64[stack + frame.ry]
+                    mem64[stack + frame.oy] = t1
+                elseif t0 == 1 then
+                    r_cur:32 = mem32[stack + frame.r_tr]
+                    t1 = mem64[stack + frame.rx]
+                    t0 = mem64[stack + frame.rw]
+                    t1 += t0
+                    t1 -= r_cur
+                    mem64[stack + frame.ox] = t1
+                    t1 = mem64[stack + frame.ry]
+                    mem64[stack + frame.oy] = t1
+                elseif t0 == 2 then
+                    r_cur:32 = mem32[stack + frame.r_br]
+                    t1 = mem64[stack + frame.rx]
+                    t0 = mem64[stack + frame.rw]
+                    t1 += t0
+                    t1 -= r_cur
+                    mem64[stack + frame.ox] = t1
+                    t1 = mem64[stack + frame.ry]
+                    t0 = mem64[stack + frame.rh]
+                    t1 += t0
+                    t1 -= r_cur
+                    mem64[stack + frame.oy] = t1
+                else
+                    r_cur:32 = mem32[stack + frame.r_bl]
+                    t1 = mem64[stack + frame.rx]
+                    mem64[stack + frame.ox] = t1
+                    t1 = mem64[stack + frame.ry]
+                    t0 = mem64[stack + frame.rh]
+                    t1 += t0
+                    t1 -= r_cur
+                    mem64[stack + frame.oy] = t1
+                end
+
+                if r_cur >u 0 then
+                    ly = 0
+                    while ly <u r_cur do
+                        py = mem64[stack + frame.oy]
+                        py += ly
+                        t0 = mem64[stack + frame.sh]
+                        if py <u t0 then
+                            row_ptr = mem64[stack + frame.stride]
+                            row_ptr *= py
+                            row_ptr <<= 2
+                            t0 = mem64[stack + frame.pixels]
+                            row_ptr += t0
+
+                            lx = 0
+                            while lx <u r_cur do
+                                t0 = mem64[stack + frame.ox]
+                                t0 += lx
+                                t1 = mem64[stack + frame.sw]
+                                if t0 <u t1 then
+                                    t0 <<= 2
+                                    t0 += row_ptr
+                                    t1:32 = mem32[t0]
+                                else
+                                    t1 = 0
+                                end
+                                mem32[buf_ptr] = t1:32
+                                buf_ptr += 4
+                                lx += 1
+                            end
+                        else
+                            t1 = 0
+                            lx = 0
+                            while lx <u r_cur do
+                                mem32[buf_ptr] = t1:32
+                                buf_ptr += 4
+                                lx += 1
+                            end
+                        end
+                        ly += 1
+                    end
+                end
+
+                t0:32 = mem32[stack + frame.corner]
+                t0 += 1
+                mem32[stack + frame.corner] = t0:32
+            end
+        .ret:
+        end
+        ret
+    end
+
+// corner_clip_restore(surf: *blit.BlitSurface, spec: *const CornerClipSpec)
+// Restores exterior corner pixels and blends the 1px analytic SDF AA annulus in 12-bit linear light.
+corner_clip_restore:
+    do
+        let surf_in @ abi.arg0, spec_in @ abi.arg1
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2
+        let res @ abi.ret0
+        let t0 @ abi.t0, t1 @ abi.t1
+
+        if surf_in == 0 then
+            ret
+        end
+        if spec_in == 0 then
+            ret
+        end
+
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, abi.s5, locals(pixels: u64, stride: u64, row_ptr: u64, cx0: i64, cx1: i64, cy0: i64, cy1: i64, rx: i64, ry: i64, rw: i64, rh: i64, ox: i64, oy: i64, r2: u64, r_q8: i64, in_thresh: u64, out_thresh: u64, dy2_sq: u64, r_tl: u32, r_tr: u32, r_br: u32, r_bl: u32, corner: u32, flip_x: u32, flip_y: u32), align 16
+            let buf_ptr @ abi.s0, lx @ abi.s1, ly @ abi.s2
+            let r_cur @ abi.s3, dst_ptr @ abi.s4, saved_px @ abi.s5
+
+            buf_ptr = mem64[spec_in + CornerClipSpec.buf]
+            if buf_ptr == 0 then
+                goto .ret
+            end
+
+            t0 = mem64[surf_in + blit.BlitSurface.pixels]
+            if t0 == 0 then
+                goto .ret
+            end
+            mem64[stack + frame.pixels] = t0
+
+            t0:32 = mem32[surf_in + blit.BlitSurface.width]
+            t1:32 = mem32[surf_in + blit.BlitSurface.stride_px]
+            if t1 <u t0 then
+                goto .ret
+            end
+            mem64[stack + frame.stride] = t1
+
+            // Effective horizontal clip [max(0, clip_x0), min(width, clip_x1))
+            a2:32 = mem32[surf_in + blit.BlitSurface.clip_x0]
+            a2 <<= 32
+            a2 >>>= 32
+            if a2 <s 0 then
+                a2 = 0
+            end
+            mem64[stack + frame.cx0] = a2
+
+            t1:32 = mem32[surf_in + blit.BlitSurface.clip_x1]
+            t1 <<= 32
+            t1 >>>= 32
+            if t1 >s t0 then
+                t1 := t0
+            end
+            if a2 >=s t1 then
+                goto .ret
+            end
+            mem64[stack + frame.cx1] = t1
+
+            // Effective vertical clip [max(0, clip_y0), min(height, clip_y1))
+            t0:32 = mem32[surf_in + blit.BlitSurface.height]
+            a2:32 = mem32[surf_in + blit.BlitSurface.clip_y0]
+            a2 <<= 32
+            a2 >>>= 32
+            if a2 <s 0 then
+                a2 = 0
+            end
+            mem64[stack + frame.cy0] = a2
+
+            t1:32 = mem32[surf_in + blit.BlitSurface.clip_y1]
+            t1 <<= 32
+            t1 >>>= 32
+            if t1 >s t0 then
+                t1 := t0
+            end
+            if a2 >=s t1 then
+                goto .ret
+            end
+            mem64[stack + frame.cy1] = t1
+
+            // Load & validate rect dimensions (sign-extend i32)
+            t0:32 = mem32[spec_in + CornerClipSpec.width]
+            t0 <<= 32
+            t0 >>>= 32
+            if t0 <=s 0 then
+                goto .ret
+            end
+            mem64[stack + frame.rw] = t0
+
+            t1:32 = mem32[spec_in + CornerClipSpec.height]
+            t1 <<= 32
+            t1 >>>= 32
+            if t1 <=s 0 then
+                goto .ret
+            end
+            mem64[stack + frame.rh] = t1
+
+            // max_r = min(min(rw, rh) >> 1, 65535)
+            if t1 <s t0 then
+                t0 := t1
+            end
+            t0 >>= 1
+            movi @t1, 65535
+            if t0 >u t1 then
+                t0 := t1
+            end
+
+            // Clamp all 4 corner radii
+            t1:32 = mem32[spec_in + CornerClipSpec.radius_tl]
+            if t1 >u t0 then
+                t1 := t0
+            end
+            mem32[stack + frame.r_tl] = t1:32
+
+            t1:32 = mem32[spec_in + CornerClipSpec.radius_tr]
+            if t1 >u t0 then
+                t1 := t0
+            end
+            mem32[stack + frame.r_tr] = t1:32
+
+            t1:32 = mem32[spec_in + CornerClipSpec.radius_br]
+            if t1 >u t0 then
+                t1 := t0
+            end
+            mem32[stack + frame.r_br] = t1:32
+
+            t1:32 = mem32[spec_in + CornerClipSpec.radius_bl]
+            if t1 >u t0 then
+                t1 := t0
+            end
+            mem32[stack + frame.r_bl] = t1:32
+
+            // Load rect origin (sign-extend i32)
+            t0:32 = mem32[spec_in + CornerClipSpec.x]
+            t0 <<= 32
+            t0 >>>= 32
+            mem64[stack + frame.rx] = t0
+
+            t0:32 = mem32[spec_in + CornerClipSpec.y]
+            t0 <<= 32
+            t0 >>>= 32
+            mem64[stack + frame.ry] = t0
+
+            // Iterate corners 0=TL, 1=TR, 2=BR, 3=BL
+            t0 = 0
+            mem32[stack + frame.corner] = t0:32
+            while t0 <u 4 do
+                if t0 == 0 then
+                    r_cur:32 = mem32[stack + frame.r_tl]
+                    t1 = mem64[stack + frame.rx]
+                    mem64[stack + frame.ox] = t1
+                    t1 = mem64[stack + frame.ry]
+                    mem64[stack + frame.oy] = t1
+                    t1 = 1
+                    mem32[stack + frame.flip_x] = t1:32
+                    mem32[stack + frame.flip_y] = t1:32
+                elseif t0 == 1 then
+                    r_cur:32 = mem32[stack + frame.r_tr]
+                    t1 = mem64[stack + frame.rx]
+                    t0 = mem64[stack + frame.rw]
+                    t1 += t0
+                    t1 -= r_cur
+                    mem64[stack + frame.ox] = t1
+                    t1 = mem64[stack + frame.ry]
+                    mem64[stack + frame.oy] = t1
+                    t1 = 0
+                    mem32[stack + frame.flip_x] = t1:32
+                    t1 = 1
+                    mem32[stack + frame.flip_y] = t1:32
+                elseif t0 == 2 then
+                    r_cur:32 = mem32[stack + frame.r_br]
+                    t1 = mem64[stack + frame.rx]
+                    t0 = mem64[stack + frame.rw]
+                    t1 += t0
+                    t1 -= r_cur
+                    mem64[stack + frame.ox] = t1
+                    t1 = mem64[stack + frame.ry]
+                    t0 = mem64[stack + frame.rh]
+                    t1 += t0
+                    t1 -= r_cur
+                    mem64[stack + frame.oy] = t1
+                    t1 = 0
+                    mem32[stack + frame.flip_x] = t1:32
+                    mem32[stack + frame.flip_y] = t1:32
+                else
+                    r_cur:32 = mem32[stack + frame.r_bl]
+                    t1 = mem64[stack + frame.rx]
+                    mem64[stack + frame.ox] = t1
+                    t1 = mem64[stack + frame.ry]
+                    t0 = mem64[stack + frame.rh]
+                    t1 += t0
+                    t1 -= r_cur
+                    mem64[stack + frame.oy] = t1
+                    t1 = 1
+                    mem32[stack + frame.flip_x] = t1:32
+                    t1 = 0
+                    mem32[stack + frame.flip_y] = t1:32
+                end
+
+                if r_cur >u 0 then
+                    // Precompute r2 = 2*r, in_thresh = (r2 - 1)^2, out_thresh = (r2 + 1)^2, r_q8 = r << 8
+                    t0 := r_cur
+                    t0 <<= 1
+                    mem64[stack + frame.r2] = t0
+
+                    t1 := t0
+                    t1 -= 1
+                    t1 *= t1
+                    mem64[stack + frame.in_thresh] = t1
+
+                    t1 := t0
+                    t1 += 1
+                    t1 *= t1
+                    mem64[stack + frame.out_thresh] = t1
+
+                    t0 := r_cur
+                    t0 <<= 8
+                    mem64[stack + frame.r_q8] = t0
+
+                    ly = 0
+                    while ly <u r_cur do
+                        t0 = mem64[stack + frame.oy]
+                        t0 += ly
+                        t1 = mem64[stack + frame.cy0]
+                        if t0 <s t1 then
+                            t1 := r_cur
+                            t1 <<= 2
+                            buf_ptr += t1
+                        else
+                            t1 = mem64[stack + frame.cy1]
+                            if t0 >=s t1 then
+                                t1 := r_cur
+                                t1 <<= 2
+                                buf_ptr += t1
+                            else
+                                // Row pointer = pixels + (py * stride) * 4
+                                t1 = mem64[stack + frame.stride]
+                                t0 *= t1
+                                t0 <<= 2
+                                t1 = mem64[stack + frame.pixels]
+                                t0 += t1
+                                mem64[stack + frame.row_ptr] = t0
+
+                                // dy2 = flip_y ? (r2 - (2*ly + 1)) : (2*ly + 1); dy2_sq = dy2 * dy2
+                                t0 := ly
+                                t0 <<= 1
+                                t0 += 1
+                                t1:32 = mem32[stack + frame.flip_y]
+                                if t1 ~= 0 then
+                                    t1 = mem64[stack + frame.r2]
+                                    t1 -= t0
+                                    t0 := t1
+                                end
+                                t0 *= t0
+                                mem64[stack + frame.dy2_sq] = t0
+
+                                lx = 0
+                                while lx <u r_cur do
+                                    saved_px:32 = mem32[buf_ptr]
+                                    buf_ptr += 4
+
+                                    t0 = mem64[stack + frame.ox]
+                                    t0 += lx
+                                    t1 = mem64[stack + frame.cx0]
+                                    if t0 >=s t1 then
+                                        t1 = mem64[stack + frame.cx1]
+                                        if t0 <s t1 then
+                                            // dx2 = flip_x ? (r2 - (2*lx + 1)) : (2*lx + 1)
+                                            a0 := lx
+                                            a0 <<= 1
+                                            a0 += 1
+                                            a1:32 = mem32[stack + frame.flip_x]
+                                            if a1 ~= 0 then
+                                                a2 = mem64[stack + frame.r2]
+                                                a2 -= a0
+                                                a0 := a2
+                                            end
+                                            a0 *= a0
+                                            a1 = mem64[stack + frame.dy2_sq]
+                                            a0 += a1
+
+                                            // Fast path: strictly inside (d2_sq <= in_thresh) -> leave untouched
+                                            a1 = mem64[stack + frame.in_thresh]
+                                            if a0 >u a1 then
+                                                // dst_ptr = row_ptr + (px << 2)
+                                                dst_ptr := t0
+                                                dst_ptr <<= 2
+                                                t1 = mem64[stack + frame.row_ptr]
+                                                dst_ptr += t1
+
+                                                // Fast path: strictly outside (d2_sq >= out_thresh) -> restore saved_px
+                                                a1 = mem64[stack + frame.out_thresh]
+                                                if a0 >=u a1 then
+                                                    mem32[dst_ptr] = saved_px:32
+                                                else
+                                                    // Analytic 1px AA annulus: dist_q8 = isqrt_64(d2_sq << 14)
+                                                    a0 <<= 14
+                                                    invoke math.isqrt_64
+                                                    t0 = mem64[stack + frame.r_q8]
+                                                    t0 += 128
+                                                    t0 -= res
+                                                    if t0 <=s 0 then
+                                                        mem32[dst_ptr] = saved_px:32
+                                                    elseif t0 <s 255 then
+                                                        a0 := saved_px
+                                                        a1:32 = mem32[dst_ptr]
+                                                        a2 := t0
+                                                        a2 <<= 8
+                                                        a2 += t0
+                                                        invoke color.lerp_linear_rgb
+                                                        mem32[dst_ptr] = res:32
+                                                    end
+                                                end
+                                            end
+                                        end
+                                    end
+
+                                    lx += 1
+                                end
+                            end
+                        end
+                        ly += 1
+                    end
+                end
+
+                t0:32 = mem32[stack + frame.corner]
+                t0 += 1
+                mem32[stack + frame.corner] = t0:32
             end
         .ret:
         end
