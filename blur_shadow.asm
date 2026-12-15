@@ -15,13 +15,13 @@ import "user/lib/gfx/color.asm" as color
 BLUR_MAX_RADIUS = 128
 
 // Canonical Global Elevation Shadow Tiers (shared by Porygon, Wingull, Pelipper, Milotic)
-// Every tier resolves to a calibrated two-layer (soft ambient + crisp grounded contact) linear-light drop shadow.
-SHADOW_TIER_TOOLTIP          = 0    // Contact (1pt, 2pt, 24) + Ambient (2pt,  8pt, 42)
-SHADOW_TIER_FLOATING         = 1    // Contact (1pt, 3pt, 28) + Ambient (3pt, 12pt, 50)
-SHADOW_TIER_POPOVER          = 2    // Contact (1pt, 3pt, 36) + Ambient (5pt, 18pt, 70)
-SHADOW_TIER_WINDOW_UNFOCUSED = 3    // Contact (1pt, 3pt, 28) + Ambient (3pt, 12pt, 50); supports focus_q16 -> FOCUSED
-SHADOW_TIER_WINDOW_FOCUSED   = 4    // Contact (1pt, 4pt, 36) + Ambient (8pt, 26pt, 84)
-SHADOW_TIER_DIALOG           = 5    // Contact (2pt, 4pt, 40) + Ambient (8pt, 24pt, 86)
+// Every tier resolves to a Yosemite-calibrated two-layer (airy downward ambient + subtle contact) linear-light drop shadow.
+SHADOW_TIER_TOOLTIP          = 0    // Contact (1pt, 2pt, 14) + Ambient ( 3pt, 10pt, 26)
+SHADOW_TIER_FLOATING         = 1    // Contact (1pt, 2pt, 14) + Ambient ( 4pt, 12pt, 34)
+SHADOW_TIER_POPOVER          = 2    // Contact (1pt, 3pt, 18) + Ambient ( 8pt, 22pt, 46)
+SHADOW_TIER_WINDOW_UNFOCUSED = 3    // Contact (1pt, 2pt, 12) + Ambient ( 4pt, 16pt, 28); supports focus_q16 -> FOCUSED
+SHADOW_TIER_WINDOW_FOCUSED   = 4    // Contact (1pt, 3pt, 20) + Ambient (12pt, 32pt, 56)
+SHADOW_TIER_DIALOG           = 5    // Contact (1pt, 4pt, 22) + Ambient (12pt, 30pt, 60)
 
 // Caller-owned global elevation shadow request (36 bytes, align 4)
 struct ElevationSpec, layout=c
@@ -2662,65 +2662,65 @@ resolve_elevation_layers:
             //   a2 = amb_oy_pt, a3 = amb_sp_pt, a4 = amb_alpha
             //   contact raw logical presets stored directly into con_p temporarily
             if a5 == SHADOW_TIER_TOOLTIP then
-                a2 = 2
-                a3 = 8
-                a4 = 42
+                a2 = 3
+                a3 = 10
+                a4 = 26
                 t0 = 1
                 mem32[con_p + ShadowSpec.offset_y] = t0:32
                 t0 = 2
                 mem32[con_p + ShadowSpec.spread]   = t0:32
-                t0 = 24
+                t0 = 14
                 mem32[con_p + ShadowSpec.alpha]    = t0:32
             elseif a5 == SHADOW_TIER_FLOATING then
-                a2 = 3
+                a2 = 4
                 a3 = 12
-                a4 = 50
+                a4 = 34
                 t0 = 1
                 mem32[con_p + ShadowSpec.offset_y] = t0:32
-                t0 = 3
+                t0 = 2
                 mem32[con_p + ShadowSpec.spread]   = t0:32
-                t0 = 28
+                t0 = 14
                 mem32[con_p + ShadowSpec.alpha]    = t0:32
             elseif a5 == SHADOW_TIER_POPOVER then
-                a2 = 5
-                a3 = 18
-                a4 = 70
+                a2 = 8
+                a3 = 22
+                a4 = 46
                 t0 = 1
                 mem32[con_p + ShadowSpec.offset_y] = t0:32
                 t0 = 3
                 mem32[con_p + ShadowSpec.spread]   = t0:32
-                t0 = 36
+                t0 = 18
                 mem32[con_p + ShadowSpec.alpha]    = t0:32
             elseif a5 == SHADOW_TIER_WINDOW_UNFOCUSED then
-                a2 = 3
-                a3 = 12
-                a4 = 50
+                a2 = 4
+                a3 = 16
+                a4 = 28
+                t0 = 1
+                mem32[con_p + ShadowSpec.offset_y] = t0:32
+                t0 = 2
+                mem32[con_p + ShadowSpec.spread]   = t0:32
+                t0 = 12
+                mem32[con_p + ShadowSpec.alpha]    = t0:32
+            elseif a5 == SHADOW_TIER_WINDOW_FOCUSED then
+                a2 = 12
+                a3 = 32
+                a4 = 56
                 t0 = 1
                 mem32[con_p + ShadowSpec.offset_y] = t0:32
                 t0 = 3
                 mem32[con_p + ShadowSpec.spread]   = t0:32
-                t0 = 28
-                mem32[con_p + ShadowSpec.alpha]    = t0:32
-            elseif a5 == SHADOW_TIER_WINDOW_FOCUSED then
-                a2 = 8
-                a3 = 26
-                a4 = 84
-                t0 = 1
-                mem32[con_p + ShadowSpec.offset_y] = t0:32
-                t0 = 4
-                mem32[con_p + ShadowSpec.spread]   = t0:32
-                t0 = 36
+                t0 = 20
                 mem32[con_p + ShadowSpec.alpha]    = t0:32
             else
                 // SHADOW_TIER_DIALOG (and safe fallback for any unknown tier)
-                a2 = 8
-                a3 = 24
-                a4 = 86
-                t0 = 2
+                a2 = 12
+                a3 = 30
+                a4 = 60
+                t0 = 1
                 mem32[con_p + ShadowSpec.offset_y] = t0:32
                 t0 = 4
                 mem32[con_p + ShadowSpec.spread]   = t0:32
-                t0 = 40
+                t0 = 22
                 mem32[con_p + ShadowSpec.alpha]    = t0:32
             end
 
@@ -2730,7 +2730,7 @@ resolve_elevation_layers:
             invoke math.scale_q16_min1
             if focus_q ~= 0 then
                 a5 := res
-                a0 = 8
+                a0 = 12
                 a1 := sc_q
                 invoke math.scale_q16_min1
                 if res >u a5 then
@@ -2752,7 +2752,7 @@ resolve_elevation_layers:
             invoke math.scale_q16_min1
             if focus_q ~= 0 then
                 a5 := res
-                a0 = 26
+                a0 = 32
                 a1 := sc_q
                 invoke math.scale_q16_min1
                 if res >u a5 then
@@ -2771,7 +2771,7 @@ resolve_elevation_layers:
             // Compute ambient alpha (interpolated by focus_q if active, then scaled by alpha_m / 255)
             t0 := a4
             if focus_q ~= 0 then
-                t1 = 84
+                t1 = 56
                 t1 -= t0
                 t1 *= focus_q
                 movi @a0, 32768
@@ -2799,7 +2799,7 @@ resolve_elevation_layers:
             invoke math.scale_q16_min1
             if focus_q ~= 0 then
                 a5 := res
-                a0 = 4
+                a0 = 3
                 a1 := sc_q
                 invoke math.scale_q16_min1
                 if res >u a5 then
@@ -2818,7 +2818,7 @@ resolve_elevation_layers:
             // Compute contact alpha
             t0:32 = mem32[con_p + ShadowSpec.alpha]
             if focus_q ~= 0 then
-                t1 = 36
+                t1 = 20
                 t1 -= t0
                 t1 *= focus_q
                 movi @a0, 32768
