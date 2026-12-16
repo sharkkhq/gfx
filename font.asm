@@ -3803,11 +3803,11 @@ _raster_outline_to_slot:
             if t0 == 0 then
                 t1:32 = mem32[a0 + RastRequest.ppem_q6]
                 if t1 <=u 12 * 64 then
-                    r_x = 4
+                    r_x = 6
                 elseif t1 <=u 18 * 64 then
-                    r_x = 3
+                    r_x = 5
                 elseif t1 <=u 26 * 64 then
-                    r_x = 2
+                    r_x = 3
                 end
                 if r_x ~= 0 then
                     a0 := r_p0
@@ -7342,8 +7342,8 @@ draw_text:
             mem64[stack + frame.use_kern] = t0
 
             // Polarity- & contrast-aware optical stem darkening:
-            // Only high-contrast dark ink on light backgrounds (Y_srgb(bg) - Y_srgb(fg) >= 150) uses stem darkening;
-            // mid/light grays on white and all light-on-dark text use crisp un-darkened outlines!
+            // All readable dark/gray/colored ink on light backgrounds (Y_srgb(bg) - Y_srgb(fg) >= 96) uses smooth
+            // optical stem darkening; faint placeholders (dS < 96) and all light-on-dark text stay un-darkened.
             cur_g = mem64[stack + frame.fg_argb]
             a0 := cur_g
             a0 >>= 16
@@ -7440,7 +7440,7 @@ draw_text:
 
             a1 -= cp_r              // dS = y_bg - y_fg
             t0 = mem64[stack + frame.flags]
-            if a1 <s 150 then
+            if a1 <s 96 then
                 t0 |= FLAG_NO_DARKEN
             end
             mem64[stack + frame.eff_flags] = t0
