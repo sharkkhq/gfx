@@ -3803,9 +3803,9 @@ _raster_outline_to_slot:
             if t0 == 0 then
                 t1:32 = mem32[a0 + RastRequest.ppem_q6]
                 if t1 <=u 12 * 64 then
-                    r_x = 6
-                elseif t1 <=u 18 * 64 then
                     r_x = 4
+                elseif t1 <=u 18 * 64 then
+                    r_x = 3
                 elseif t1 <=u 26 * 64 then
                     r_x = 2
                 end
@@ -5812,8 +5812,8 @@ _blit_glyph_linear:
             a1 = mem16[a4 + a0 * 2]
             mem64[stack + frame.ls_b] = a1
 
-            // Select perceptual contrast compensation bucket from linear luminance
-            // luma12 = (ls_r * 54 + ls_g * 183 + ls_b * 19) >> 8; bucket = min(7, luma12 >> 9)
+            // Select signed perceptual-contrast bucket from (Y_srgb(bg) - Y_srgb(eff_fg))
+            // 1) Foreground linear luminance l_fg (0..4095) -> cov_r, perceptual Y_fg -> x1_r
             t0 = 54
             cov_r *= t0
             t0 = 183
@@ -5822,14 +5822,92 @@ _blit_glyph_linear:
             t0 = 19
             a1 *= t0
             cov_r += a1
-            cov_r >>= 17            // (>> 8) >> 9
-            if cov_r >u 7 then
-                cov_r = 7
+            cov_r >>= 8             // l_fg in 0..4095
+            if cov_r >u 4095 then
+                cov_r = 4095
             end
-            cov_r <<= 8             // * 256
+            x1_r = mem8[a5 + cov_r] // y_fg in 0..255
+
+            // 2) Sample destination background pixel at (x0, y0) once per glyph -> l_bg (px), y_bg (a1)
+            t0 = mem64[stack + frame.y0]
+            t1 = mem64[stack + frame.fb_stride]
+            t0 *= t1
+            t1 = mem64[stack + frame.x0]
+            t0 += t1
+            t0 <<= 2
+            t1 = mem64[stack + frame.surf_pix]
+            t1 += t0
+            dp:32 = mem32[t1]
+            t0 := dp
+            t0 >>= 24
+            if t0 == 255 then
+                a0 := dp
+                a0 >>= 16
+                a0 &= 0xFF
+                px = mem16[a4 + a0 * 2]
+                t0 = 54
+                px *= t0
+                a0 := dp
+                a0 >>= 8
+                a0 &= 0xFF
+                a0 = mem16[a4 + a0 * 2]
+                t0 = 183
+                a0 *= t0
+                px += a0
+                a0 := dp
+                a0 &= 0xFF
+                a0 = mem16[a4 + a0 * 2]
+                t0 = 19
+                a0 *= t0
+                px += a0
+                px >>= 8            // l_bg in 0..4095
+                if px >u 4095 then
+                    px = 4095
+                end
+                a1 = mem8[a5 + px]  // y_bg in 0..255
+            else
+                if x1_r <u 128 then
+                    px = 4095
+                    a1 = 255
+                else
+                    px = 0
+                    a1 = 0
+                end
+            end
+
+            // 3) For semi-transparent fg (fg_a < 255), compute effective blended sRGB luma Y_eff
+            t0 = mem64[stack + frame.use_cc]
+            if t0 == 0 then
+                t1 = mem64[stack + frame.fg_a]
+                a0 := t1
+                a0 >>= 7
+                t1 += a0            // a256
+                cov_r -= px         // l_fg - l_bg
+                cov_r *= t1
+                cov_r += 128
+                cov_r >>>= 8
+                cov_r += px         // l_eff
+                if cov_r <s 0 then
+                    cov_r = 0
+                elseif cov_r >s 4095 then
+                    cov_r = 4095
+                end
+                x1_r = mem8[a5 + cov_r] // y_eff
+            end
+
+            // 4) bucket = clamp(0, 7, (y_bg - y_fg + 256) >>> 6)
+            a1 -= x1_r
+            a1 += 256
+            a1 >>>= 6
+            if a1 <s 0 then
+                a1 = 0
+            elseif a1 >s 7 then
+                a1 = 7
+            end
+            a1 <<= 8                // * 256
             t0 = mem64[stack + frame.svc]
             t0 = mem64[t0 + Service.cc_ptr]
-            t0 += cov_r
+            t0 += a1
             mem64[stack + frame.cc_row] = t0
 
             t0 = mem64[stack + frame.y0]
@@ -5895,6 +5973,10 @@ _blit_glyph_linear:
                                 a1 = mem8[t1 + a1]
                                 a2 = mem8[t1 + a2]
                             else
+                                t1 = mem64[stack + frame.cc_row]
+                                a0 = mem8[t1 + a0]
+                                a1 = mem8[t1 + a1]
+                                a2 = mem8[t1 + a2]
                                 t1 = mem64[stack + frame.fg_a]
                                 a0 *= t1
                                 a0 += 128
@@ -6030,6 +6112,8 @@ _blit_glyph_linear:
                                 t1 = mem64[stack + frame.cc_row]
                                 cov_r = mem8[t1 + cov_r]
                             else
+                                t1 = mem64[stack + frame.cc_row]
+                                cov_r = mem8[t1 + cov_r]
                                 t1 = mem64[stack + frame.fg_a]
                                 cov_r *= t1
                                 cov_r += 128
@@ -7257,36 +7341,106 @@ draw_text:
             end
             mem64[stack + frame.use_kern] = t0
 
-            // Polarity-aware optical stem darkening via color.to_linear12:
-            // Light text (linear luma >= 1800) uses crisp un-darkened outlines!
+            // Polarity- & contrast-aware optical stem darkening:
+            // Only high-contrast dark ink on light backgrounds (Y_srgb(bg) - Y_srgb(fg) >= 150) uses stem darkening;
+            // mid/light grays on white and all light-on-dark text use crisp un-darkened outlines!
             cur_g = mem64[stack + frame.fg_argb]
             a0 := cur_g
             a0 >>= 16
             a0 &= 0xFF
-            invoke color.to_linear12
             t0 = 54
-            res *= t0
-            cp_r := res
-
+            a0 *= t0
+            cp_r := a0
             a0 := cur_g
             a0 >>= 8
             a0 &= 0xFF
-            invoke color.to_linear12
             t0 = 183
-            res *= t0
-            cp_r += res
-
+            a0 *= t0
+            cp_r += a0
             a0 := cur_g
             a0 &= 0xFF
-            invoke color.to_linear12
             t0 = 19
-            res *= t0
-            cp_r += res
-            cp_r >>= 8
+            a0 *= t0
+            cp_r += a0
+            cp_r >>= 8              // y_fg in 0..255
 
+            // Sample background sRGB luma at clamped (x0, base_y) on destination surface
+            a1 = 255
+            if cp_r >=u 128 then
+                a1 = 0
+            end
+            a0 = mem64[stack + frame.surf]
+            if a0 ~= 0 then
+                t1 = mem64[a0 + blit.BlitSurface.pixels]
+                if t1 ~= 0 then
+                    pos = mem64[stack + frame.x0_q6]
+                    pos >>>= 6
+                    prev_g:32 = mem32[a0 + blit.BlitSurface.width]
+                    if prev_g >s 0 then
+                        if pos <s 0 then
+                            pos = 0
+                        elseif pos >=s prev_g then
+                            pos := prev_g
+                            pos -= 1
+                        end
+                        pen_fu = mem64[stack + frame.base_y]
+                        prev_g:32 = mem32[a0 + blit.BlitSurface.height]
+                        if prev_g >s 0 then
+                            if pen_fu <s 0 then
+                                pen_fu = 0
+                            elseif pen_fu >=s prev_g then
+                                pen_fu := prev_g
+                                pen_fu -= 1
+                            end
+                            prev_g:32 = mem32[a0 + blit.BlitSurface.stride_px]
+                            pen_fu *= prev_g
+                            pen_fu += pos
+                            pen_fu <<= 2
+                            t1 += pen_fu
+                            prev_g:32 = mem32[t1]
+                            t0 := prev_g
+                            t0 >>= 24
+                            if t0 == 255 then
+                                a1 := prev_g
+                                a1 >>= 16
+                                a1 &= 0xFF
+                                t0 = 54
+                                a1 *= t0
+                                pos := prev_g
+                                pos >>= 8
+                                pos &= 0xFF
+                                t0 = 183
+                                pos *= t0
+                                a1 += pos
+                                pos := prev_g
+                                pos &= 0xFF
+                                t0 = 19
+                                pos *= t0
+                                a1 += pos
+                                a1 >>= 8
+                            end
+                        end
+                    end
+                end
+            end
+
+            // Adjust effective y_fg for semi-transparent ink so translucent black-on-white doesn't over-darken
+            t1 := cur_g
+            t1 >>= 24
+            t1 &= 0xFF
+            if t1 <u 255 then
+                t0 := cp_r
+                t0 -= a1
+                t0 *= t1
+                t0 += 128
+                t0 >>>= 8
+                cp_r := a1
+                cp_r += t0
+            end
+
+            a1 -= cp_r              // dS = y_bg - y_fg
             t0 = mem64[stack + frame.flags]
-            movi @t1, 1800
-            if cp_r >=u t1 then
+            if a1 <s 150 then
                 t0 |= FLAG_NO_DARKEN
             end
             mem64[stack + frame.eff_flags] = t0
