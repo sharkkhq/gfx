@@ -30,7 +30,8 @@ import "user/lib/gfx/gpu_compositor.asm" as gc
 
 RECT_FLAG_LINEAR_BLEND = 1
 SCRATCH_LOWER_BYTES    = 8192
-MIN_DEVICE_MEM_BYTES   = 16384
+MIN_DEVICE_MEM_BYTES   = 49152
+MAX_DISPATCH_DIM       = 65536
 
 // 1. sh_rounded_rect params (64 bytes, align 4 — storage buffer layout)
 struct RoundedRectParams, layout=c
@@ -142,10 +143,13 @@ shader compute sh_rounded_rect, local=(16, 16, 1)
             v12 = load32 params[v2] // box_h
 
             v13 = 0
-            if s32 v9 >= v13 then
-                if s32 v10 >= v13 then
-                    if s32 v9 < v11 then
-                        if s32 v10 < v12 then
+            // Guard negative px/py against u32 byte-offset wraparound on unclipped rects
+            if s32 v5 >= v13 then
+                if s32 v6 >= v13 then
+                    if s32 v9 >= v13 then
+                        if s32 v10 >= v13 then
+                            if s32 v9 < v11 then
+                                if s32 v10 < v12 then
                             // Analytic rounded-box SDF distance in v18
                             v15 = 0.5
                             v16 = s32_to_f32(v11)
@@ -610,6 +614,8 @@ shader compute sh_rounded_rect, local=(16, 16, 1)
                 end
             end
         end
+            end
+        end
     end
     end_shader
 end
@@ -620,7 +626,7 @@ end
 
 // Internal helper: lower portable ShaderIr for comp.backend_kind & create compute pipeline
 contract _compile_ir_pipeline
-    inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3
+    inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4
     outputs   abi.ret0
     clobbers  abi.volatile, abi.lr, flags
     stack_max 4608
@@ -629,7 +635,7 @@ end
 
 // Internal helper: bounds-checked compute dispatch for a compiled compositor pipeline
 contract _dispatch_layer
-    inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3
+    inputs    abi.arg0, abi.arg1, abi.arg2, abi.arg3, abi.arg4
     outputs   abi.ret0
     clobbers  abi.volatile, abi.lr, flags
     stack_max 512
@@ -714,18 +720,19 @@ end
 // ============================================================================
 region text, align=16
 
-// _compile_ir_pipeline(comp: arg0, ir_ptr: arg1, ir_bytes: arg2, out_handle: arg3) -> Status.OK / -err
+// _compile_ir_pipeline(comp: arg0, ir_ptr: arg1, ir_bytes: arg2, out_handle: arg3, num_bufs: arg4) -> Status.OK / -err
 // Lowers portable ShaderIr for comp.backend_kind via shl.resolve_program and creates compute pipeline.
 _compile_ir_pipeline:
     do
-        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3
-        let comp @ abi.s0, ir_ptr @ abi.s1, ir_len @ abi.s2, out_h @ abi.s3
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, a4 @ abi.arg4
+        let comp @ abi.s0, ir_ptr @ abi.s1, ir_len @ abi.s2, out_h @ abi.s3, nbufs @ abi.s4
         let t0 @ abi.t0, r0 @ abi.ret0
-        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, locals(src_prog: bt.Program, rdesc: shl.ResolveDesc, cdesc: bt.ComputeDesc), align 16
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, locals(src_prog: bt.Program, rdesc: shl.ResolveDesc, cdesc: bt.ComputeDesc), align 16
             comp := a0
             ir_ptr := a1
             ir_len := a2
             out_h := a3
+            nbufs:32 = a4:32
 
             addr_stack @a0, frame.src_prog
             a1 = bt.Program.SIZE
@@ -740,8 +747,7 @@ _compile_ir_pipeline:
             mem32[stack + frame.src_prog + bt.Program.local_y] = t0:32
             t0:32 = 1
             mem32[stack + frame.src_prog + bt.Program.local_z] = t0:32
-            t0:32 = 3
-            mem32[stack + frame.src_prog + bt.Program.num_bufs] = t0:32
+            mem32[stack + frame.src_prog + bt.Program.num_bufs] = nbufs:32
 
             addr_stack @a0, frame.rdesc
             a1 = shl.ResolveDesc.SIZE
@@ -778,7 +784,7 @@ _compile_ir_pipeline:
 // bf_open_best_device(comp: arg0, mem: arg1, mem_bytes: arg2, preferred_kind: arg3) -> Status.OK / -err
 bf_open_best_device:
     do
-        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, a4 @ abi.arg4
         let comp @ abi.s0, mem_p @ abi.s1, mem_sz @ abi.s2, pref @ abi.s3
         let t0 @ abi.t0, t1 @ abi.t1, r0 @ abi.ret0
         frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, locals(ddesc: bt.DeviceDesc), align 16
@@ -786,26 +792,29 @@ bf_open_best_device:
                 r0 = bt.Status.INVALID
                 goto .done
             end
-            if a1 == 0 then
+            comp := a0
+            mem_p := a1
+            mem_sz := a2
+            pref:32 = a3:32
+
+            // Zero caller Compositor struct BEFORE any fallible checks so bf_close_device is always safe
+            a0 := comp
+            a1 = Compositor.SIZE
+            invoke bcore._zero
+
+            if mem_p == 0 then
                 r0 = bt.Status.INVALID
                 goto .done
             end
             movi @t0, MIN_DEVICE_MEM_BYTES
-            if a2 <u t0 then
+            if mem_sz <u t0 then
                 r0 = bt.Status.OOM
                 goto .done
             end
-            comp := a0
-            mem_p := a1
-            mem_sz := a2
             movi @t0, SCRATCH_LOWER_BYTES
             mem_sz -= t0
-            pref:32 = a3:32
 
-            // Zero caller Compositor struct and record tail scratch buffer
-            a0 := comp
-            a1 = Compositor.SIZE
-            invoke bcore._zero
+            // Record tail scratch buffer for on-device ShaderIr lowering
             t0 := mem_p
             t0 += mem_sz
             mem64[comp + Compositor.scratch_ptr] = t0
@@ -899,6 +908,7 @@ bf_open_best_device:
             movi @a2, ir_rounded_rect_end - ir_rounded_rect
             a3 := comp
             a3 += Compositor.pipe_rect
+            a4 = 2
             invoke _compile_ir_pipeline
             if r0 ~= bt.Status.OK then
                 goto .fail_close
@@ -909,6 +919,7 @@ bf_open_best_device:
             movi @a2, ir_blit_surface_end - ir_blit_surface
             a3 := comp
             a3 += Compositor.pipe_blit
+            a4 = 3
             invoke _compile_ir_pipeline
             if r0 ~= bt.Status.OK then
                 goto .fail_close
@@ -919,6 +930,7 @@ bf_open_best_device:
             movi @a2, ir_present_epilogue_end - ir_present_epilogue
             a3 := comp
             a3 += Compositor.pipe_present
+            a4 = 3
             invoke _compile_ir_pipeline
             if r0 ~= bt.Status.OK then
                 goto .fail_close
@@ -983,13 +995,13 @@ bf_close_device:
         ret
     end
 
-// _dispatch_layer(cmd: arg0, comp: arg1, desc: arg2, pipe_handle: arg3) -> Status.OK / -err
+// _dispatch_layer(cmd: arg0, comp: arg1, desc: arg2, pipe_handle: arg3, req_bufs: arg4) -> Status.OK / -err
 _dispatch_layer:
     do
-        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3
-        let cmd @ abi.s0, comp @ abi.s1, desc @ abi.s2, pipe @ abi.s3
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, a4 @ abi.arg4
+        let cmd @ abi.s0, comp @ abi.s1, desc @ abi.s2, pipe @ abi.s3, req_bufs @ abi.s4
         let t0 @ abi.t0, t1 @ abi.t1, r0 @ abi.ret0
-        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, locals(disp: bt.Dispatch), align 16
+        frame save abi.lr, abi.s0, abi.s1, abi.s2, abi.s3, abi.s4, locals(disp: bt.Dispatch), align 16
             if a0 == 0 then
                 r0 = bt.Status.INVALID
                 goto .done
@@ -1006,6 +1018,7 @@ _dispatch_layer:
             comp := a1
             desc := a2
             pipe := a3
+            req_bufs:32 = a4:32
 
             t0:32 = mem32[comp + Compositor.ready]
             if t0:32 == 0 then
@@ -1020,7 +1033,7 @@ _dispatch_layer:
                 goto .done
             end
 
-            // Zero-size damage rect -> clean, zero-work no-op
+            // Zero-size damage rect -> clean, zero-work no-op; bound rw/rh <= 65536 to prevent grid overflow
             t0:32 = mem32[desc + LayerDispatch.rw]
             t1:32 = mem32[desc + LayerDispatch.rh]
             if t0:32 == 0 then
@@ -1030,6 +1043,34 @@ _dispatch_layer:
             if t1:32 == 0 then
                 r0 = bt.Status.OK
                 goto .done
+            end
+            movi @a0, MAX_DISPATCH_DIM
+            if t0:32 >u a0:32 then
+                r0 = bt.Status.INVALID
+                goto .done
+            end
+            if t1:32 >u a0:32 then
+                r0 = bt.Status.INVALID
+                goto .done
+            end
+
+            // Reject null buffer VAs before submitting to hardware compute rings / CPU workers
+            t0 = mem64[desc + LayerDispatch.buf0_va]
+            if t0 == 0 then
+                r0 = bt.Status.INVALID
+                goto .done
+            end
+            t0 = mem64[desc + LayerDispatch.buf1_va]
+            if t0 == 0 then
+                r0 = bt.Status.INVALID
+                goto .done
+            end
+            if req_bufs:32 >=u 3 then
+                t0 = mem64[desc + LayerDispatch.buf2_va]
+                if t0 == 0 then
+                    r0 = bt.Status.INVALID
+                    goto .done
+                end
             end
 
             addr_stack @a0, frame.disp
@@ -1071,13 +1112,14 @@ _dispatch_layer:
 // bf_dispatch_rounded_rect(cmd: arg0, comp: arg1, desc: arg2) -> Status.OK / -err
 bf_dispatch_rounded_rect:
     do
-        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, r0 @ abi.ret0
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, a4 @ abi.arg4, r0 @ abi.ret0
         frame save abi.lr, align 16
             if a1 == 0 then
                 r0 = bt.Status.INVALID
                 goto .done
             end
             a3 = mem64[a1 + Compositor.pipe_rect]
+            a4 = 2
             invoke _dispatch_layer
             .done:
         end
@@ -1087,13 +1129,14 @@ bf_dispatch_rounded_rect:
 // bf_dispatch_blit_surface(cmd: arg0, comp: arg1, desc: arg2) -> Status.OK / -err
 bf_dispatch_blit_surface:
     do
-        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, r0 @ abi.ret0
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, a4 @ abi.arg4, r0 @ abi.ret0
         frame save abi.lr, align 16
             if a1 == 0 then
                 r0 = bt.Status.INVALID
                 goto .done
             end
             a3 = mem64[a1 + Compositor.pipe_blit]
+            a4 = 3
             invoke _dispatch_layer
             .done:
         end
@@ -1103,13 +1146,14 @@ bf_dispatch_blit_surface:
 // bf_dispatch_night_light(cmd: arg0, comp: arg1, desc: arg2) -> Status.OK / -err
 bf_dispatch_night_light:
     do
-        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, r0 @ abi.ret0
+        let a0 @ abi.arg0, a1 @ abi.arg1, a2 @ abi.arg2, a3 @ abi.arg3, a4 @ abi.arg4, r0 @ abi.ret0
         frame save abi.lr, align 16
             if a1 == 0 then
                 r0 = bt.Status.INVALID
                 goto .done
             end
             a3 = mem64[a1 + Compositor.pipe_present]
+            a4 = 3
             invoke _dispatch_layer
             .done:
         end
